@@ -1,8 +1,11 @@
 // Dev-only: fakes the Tauri backend so the UI can be previewed in a browser.
 // Open http://localhost:1420/dev/preview.html?n=20 while `npm run dev` runs.
+//   n       profile count for the first mouse (default 20)
+//   single  only one mouse
 import { mockIPC } from "@tauri-apps/api/mocks";
 
-const n = Number(new URLSearchParams(location.search).get("n") ?? 20);
+const params = new URLSearchParams(location.search);
+const n = Number(params.get("n") ?? 20);
 const names = ["main", "cyberpunk2077", "gta5", "photoshop", "blender", "valorant", "cs2", "office", "figma", "minecraft",
   "elden ring", "vscode", "browser", "davinci", "fortnite", "apex", "cad", "osu", "rocket league", "notes"];
 const colors = ["#0D99FF", "#F54242", "#FA8328", "#7F77DD", "#1D9E75", "#D4537E", "#BA7517", "#888780", "#534AB7", "#3B6D11"];
@@ -12,21 +15,35 @@ const apps: Record<number, string[]> = {
   4: ["blender.exe"], 5: ["VALORANT-Win64-Shipping.exe"], 7: ["EXCEL.EXE", "WINWORD.EXE", "POWERPNT.EXE"],
   12: ["brave.exe", "chrome.exe"], 14: ["FortniteClient-Win64-Shipping.exe"],
 };
-const profiles = Array.from({ length: n }, (_, i) => ({
-  name: names[i % names.length], index: i, color: colors[i % colors.length], icon: "", hidden: false,
+const mk = (count: number, offset = 0) => Array.from({ length: count }, (_, i) => ({
+  name: names[(i + offset) % names.length], index: i, color: colors[(i + offset) % colors.length], icon: "", hidden: false,
 }));
+
+const devices = [
+  { key: "875876463", name: "Mouse D06F via Keychron Ultra-Link 8K", connected: true, wired: false, active_slot: 1, dpi: 8000, profiles: mk(n) },
+  { key: "875876400", name: "Mouse D030", connected: false, wired: false, active_slot: null, dpi: null, profiles: mk(4, 8) },
+  { key: "875876500", name: "Keychron M3 (cable)", connected: true, wired: true, active_slot: 0, dpi: 1600, profiles: [] },
+].slice(0, params.has("single") ? 1 : 3);
+
 let config = {
-  enabled: true, default_slot: 0, auto_update: false,
-  rules: Object.entries(apps).filter(([s]) => +s < n).flatMap(([s, xs]) => xs.map((exe) => ({ exe, slot: +s }))),
+  enabled: true, auto_update: false,
+  devices: {
+    "875876463": {
+      default_slot: 0,
+      rules: Object.entries(apps).filter(([s]) => +s < n).flatMap(([s, xs]) => xs.map((exe) => ({ exe, slot: +s }))),
+    },
+    "875876400": { default_slot: null, rules: [{ exe: "figma.exe", slot: 0 }] },
+  },
 };
 
 mockIPC((cmd, args: any) => {
   switch (cmd) {
     case "get_config": return config;
     case "save_config": config = args.config; return null;
-    case "get_status": return { foreground: "Cyberpunk2077.exe", applied_slot: 1, error: null };
-    case "load_profiles": return { browser: "Brave (Default)", path: "", device: "875876463", profiles };
-    case "mouse_state": return { link_pid: 0xd028, mouse_vpid: 875876463, active_slot: 1, dpi: 8000 };
+    case "get_status": return { foreground: "Cyberpunk2077.exe", applied: { "875876463": 1 }, error: null };
+    case "load_profiles": return { browser: "Brave (Default)", path: "" };
+    case "get_devices": return devices;
+    case "apply_slot": return null;
     case "running_apps": return [{ exe: "steam.exe", path: "C:\\steam.exe", title: "Steam" }];
     case "plugin:app|version": return "0.1.0";
     case "plugin:autostart|is_enabled": return true;

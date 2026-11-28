@@ -75,30 +75,35 @@ fn icon_with_dot(base: &Image<'_>, rgb: [u8; 3]) -> Image<'static> {
     Image::new_owned(px, w, h)
 }
 
-/// Reflects the applied slot in the tray tooltip and icon.
-pub fn show_slot(app: &AppHandle, slot: Option<u8>) {
+/// Shows each switchable mouse's applied profile in the tooltip (one line per mouse)
+/// and the first mouse's profile color as a dot on the icon.
+pub fn refresh(app: &AppHandle) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
     let Some(base) = app.default_window_icon() else { return };
-    let profile = slot.and_then(|s| {
-        app.state::<AppState>().profiles.lock().unwrap().iter().find(|p| p.index == s).cloned()
-    });
-    let paused = !app.state::<AppState>().config.lock().unwrap().enabled;
+    let state = app.state::<AppState>();
+    let paused = !state.config.lock().unwrap().enabled;
+    let applied = state.status.lock().unwrap().applied.clone();
+    let devices = state.switchable();
 
-    let mut tip = match (&profile, slot) {
-        (Some(p), _) => format!("{APP_NAME}: {}", p.name),
-        (None, Some(s)) => format!("{APP_NAME}: slot {}", s + 1),
-        (None, None) => APP_NAME.to_string(),
-    };
-    if paused {
-        tip.push_str(" (paused)");
+    let mut lines = vec![if paused { format!("{APP_NAME} (paused)") } else { APP_NAME.to_string() }];
+    let mut first_color = None;
+    for (i, d) in devices.iter().enumerate() {
+        let Some(&slot) = applied.get(&d.key()) else { continue };
+        let profile = state.profile(&d.key(), slot);
+        let name = profile.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| format!("slot {}", slot + 1));
+        lines.push(if devices.len() > 1 { format!("Mouse {:04X}: {name}", d.vpid & 0xFFFF) } else { name });
+        if i == 0 {
+            first_color = Some(profile.and_then(|p| parse_hex(&p.color)).unwrap_or([160, 160, 160]));
+        }
     }
+    // Windows truncates tray tooltips at 127 characters.
+    let tip: String = lines.join("\n").chars().take(127).collect();
     let _ = tray.set_tooltip(Some(tip));
 
-    let icon = match (paused, profile.as_ref().and_then(|p| parse_hex(&p.color)), slot) {
-        (true, _, _) => icon_with_dot(base, [140, 140, 140]),
-        (false, Some(rgb), _) => icon_with_dot(base, rgb),
-        (false, None, Some(_)) => icon_with_dot(base, [160, 160, 160]),
-        (false, None, None) => base.clone().to_owned(),
+    let icon = match (paused, first_color) {
+        (true, _) => icon_with_dot(base, [140, 140, 140]),
+        (false, Some(rgb)) => icon_with_dot(base, rgb),
+        (false, None) => base.clone().to_owned(),
     };
     let _ = tray.set_icon(Some(icon));
 }

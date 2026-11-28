@@ -97,7 +97,14 @@ fn read_profiles(dir: &Path) -> Result<Option<BTreeMap<String, Vec<LauncherProfi
     let key = [b"_", ORIGIN.as_bytes(), b"\x00\x01profiles"].concat();
     let Some(raw) = db.get(&key) else { return Ok(None) };
     let text = decode_value(&raw).ok_or_else(|| anyhow!("unknown value encoding"))?;
-    Ok(Some(serde_json::from_str(&text)?))
+    let mut devices: BTreeMap<String, Vec<LauncherProfile>> = serde_json::from_str(&text)?;
+    // The Launcher allows blank names; show those the way it numbers them.
+    for p in devices.values_mut().flatten() {
+        if p.name.trim().is_empty() {
+            p.name = format!("Profile {}", p.index + 1);
+        }
+    }
+    Ok(Some(devices))
 }
 
 /// Finds the most recently used browser profile that has Keychron Launcher data.

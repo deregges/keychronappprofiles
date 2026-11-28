@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -12,21 +13,29 @@ pub struct Rule {
     pub path: Option<String>,
 }
 
+/// Settings for one mouse, keyed in [`Config::devices`] by the Launcher's device key.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct DeviceConfig {
+    /// Slot for apps without a rule; `None` leaves the profile as it is.
+    pub default_slot: Option<u8>,
+    pub rules: Vec<Rule>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// Master switch for automatic switching.
     pub enabled: bool,
-    /// Slot for apps without a rule; `None` leaves the profile as it is.
-    pub default_slot: Option<u8>,
-    pub rules: Vec<Rule>,
     /// Check GitHub Releases for updates on startup.
     pub auto_update: bool,
+    /// Per-mouse rules. Devices without an entry are never switched.
+    pub devices: BTreeMap<String, DeviceConfig>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { enabled: true, default_slot: Some(0), rules: vec![], auto_update: true }
+        Self { enabled: true, auto_update: true, devices: BTreeMap::new() }
     }
 }
 
@@ -48,12 +57,32 @@ impl Config {
         Ok(())
     }
 
-    /// Slot to apply for this executable, or `None` to leave the profile unchanged.
-    pub fn target_for(&self, exe: &str) -> Option<u8> {
-        self.rules
+    /// Slot to apply on `device` for this executable, or `None` to leave it unchanged.
+    pub fn target_for(&self, device: &str, exe: &str) -> Option<u8> {
+        let d = self.devices.get(device)?;
+        d.rules
             .iter()
             .find(|r| r.exe.eq_ignore_ascii_case(exe))
             .map(|r| r.slot)
-            .or(self.default_slot)
+            .or(d.default_slot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_are_per_device() {
+        let mut c = Config::default();
+        c.devices.insert(
+            "1".into(),
+            DeviceConfig { default_slot: Some(0), rules: vec![Rule { exe: "Game.exe".into(), slot: 2, path: None }] },
+        );
+        c.devices.insert("2".into(), DeviceConfig { default_slot: None, rules: vec![] });
+        assert_eq!(c.target_for("1", "game.EXE"), Some(2));
+        assert_eq!(c.target_for("1", "other.exe"), Some(0));
+        assert_eq!(c.target_for("2", "game.exe"), None);
+        assert_eq!(c.target_for("3", "game.exe"), None, "unconfigured devices are left alone");
     }
 }

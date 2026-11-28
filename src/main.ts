@@ -7,28 +7,41 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { open } from "@tauri-apps/plugin-dialog";
 
 type Rule = { exe: string; slot: number; path?: string | null };
-type Config = { enabled: boolean; default_slot: number | null; rules: Rule[]; auto_update: boolean };
-type Status = { foreground: string | null; applied_slot: number | null; error: string | null };
+type DeviceConfig = { default_slot: number | null; rules: Rule[] };
+type Config = { enabled: boolean; auto_update: boolean; devices: Record<string, DeviceConfig> };
+type Status = { foreground: string | null; applied: Record<string, number>; error: string | null };
 type Profile = { name: string; index: number; color: string; icon: string; hidden: boolean };
-type Profiles = { browser: string; path: string; device: string | null; profiles: Profile[] };
+type Source = { browser: string; path: string };
+type Device = {
+  key: string; name: string; connected: boolean; wired: boolean;
+  active_slot: number | null; dpi: number | null; profiles: Profile[];
+};
+type AppInfo = { exe: string; path: string; title: string };
 
 /** Cards with more apps than this show the first (MAX_CHIPS - 1) and a "+N more" chip. */
 const MAX_CHIPS = 4;
-type MouseState = { link_pid: number; mouse_vpid: number | null; active_slot: number; dpi: number };
-type AppInfo = { exe: string; path: string; title: string };
+const DEVICE_KEY = "selected-device";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 let config: Config;
-let profiles: Profile[] = [];
-let mouse: MouseState | null = null;
+let status: Status = { foreground: null, applied: {}, error: null };
+let devices: Device[] = [];
+let selected: string | null = (() => { try { return localStorage.getItem(DEVICE_KEY); } catch { return null; } })();
+let devicesLoaded = false;
 let pendingUpdate: Update | null = null;
 let pickerSlot = 0;
-/** Profiles whose "+N more" chip was expanded. */
-const expanded = new Set<number>();
+/** "device/slot" of cards whose "+N more" chip was expanded. */
+const expanded = new Set<string>();
 
-const profileName = (slot: number | null) =>
-  slot == null ? "unchanged" : profiles.find((p) => p.index === slot)?.name ?? `Slot ${slot + 1}`;
+const device = () => devices.find((d) => d.key === selected);
+const profiles = () => device()?.profiles ?? [];
+const deviceConfig = (): DeviceConfig | undefined => (selected ? config.devices[selected] : undefined);
+/** Config for the selected device, created on first change. New devices leave other apps unchanged. */
+const editDeviceConfig = (): DeviceConfig => (config.devices[selected!] ??= { default_slot: null, rules: [] });
+
+const profileName = (slot: number | null | undefined) =>
+  slot == null ? "–" : profiles().find((p) => p.index === slot)?.name ?? `Slot ${slot + 1}`;
 
 async function save() {
   await invoke("save_config", { config });
@@ -41,36 +54,100 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEl
   return e;
 }
 
+function selectDevice(key: string) {
+  selected = key;
+  try { localStorage.setItem(DEVICE_KEY, key); } catch { /* per-viewer convenience only */ }
+  $<HTMLInputElement>("profile-filter").value = "";
+  render();
+}
+
 function render() {
-  renderMouse();
   $<HTMLInputElement>("enabled").checked = config.enabled;
   $<HTMLInputElement>("auto-update").checked = config.auto_update;
+  renderDevices();
+  renderPill();
+  renderStatus();
+  renderCards();
+  renderDefault();
+}
 
-  const visible = profiles.filter((p) => !p.hidden);
+/** Device switcher, only when the Launcher knows (or we see) more than one mouse. */
+function renderDevices() {
+  const box = $("devices");
+  box.hidden = devices.length < 2;
+  box.replaceChildren(
+    ...devices.map((d) =>
+      el("button", {
+        className: "device" + (d.key === selected ? " on" : ""),
+        title: d.connected ? d.name : `${d.name} (not connected)`,
+        onclick: () => selectDevice(d.key),
+      },
+        el("span", { className: "conn" + (d.connected ? " up" : "") }),
+        d.name,
+      ),
+    ),
+  );
+}
+
+function renderPill() {
+  const pill = $("mouse");
+  const d = device();
+  let text: string, ok = false;
+  if (!devicesLoaded) text = "Looking for mouse…";
+  else if (!d) text = "No Keychron mouse found";
+  else if (!d.connected) text = "Not connected";
+  else if (!d.profiles.length) text = "Connected · open the Keychron Launcher once to read its profiles";
+  else {
+    ok = true;
+    const parts = ["Connected" + (d.wired ? " by cable" : "")];
+    if (d.active_slot != null) parts.push(profileName(d.active_slot));
+    if (d.dpi != null) parts.push(`${d.dpi} DPI`);
+    text = parts.join(" · ");
+  }
+  pill.textContent = text;
+  pill.className = "pill " + (ok ? "ok" : "warn");
+}
+
+function renderStatus() {
+  $("fg").textContent = status.foreground ?? "–";
+  $("applied").textContent = selected ? profileName(status.applied[selected]) : "–";
+  const e = $("err");
+  e.hidden = !status.error;
+  e.textContent = status.error ?? "";
+}
+
+function renderCards() {
+  const visible = profiles().filter((p) => !p.hidden);
+  const rulesAll = deviceConfig()?.rules ?? [];
   const filterBox = $<HTMLInputElement>("profile-filter");
   const q = filterBox.value.trim().toLowerCase();
   const has = (s: string) => q !== "" && s.toLowerCase().includes(q);
+  const d = device();
 
   const box = $("profiles");
   box.replaceChildren();
   let shown = 0;
   for (const p of visible) {
-    const rules = config.rules.filter((r) => r.slot === p.index);
+    const rules = rulesAll.filter((r) => r.slot === p.index);
     const nameHit = has(p.name);
     const appHit = rules.some((r) => has(r.exe));
     if (q && !nameHit && !appHit) continue;
     shown++;
-    const active = mouse?.active_slot === p.index;
-    const isDefault = config.default_slot === p.index;
+    const active = d?.active_slot === p.index;
+    const isDefault = deviceConfig()?.default_slot === p.index;
+    const id = `${selected}/${p.index}`;
 
     // Long lists collapse behind "+N more" unless expanded or the filter matched an app.
-    const all = expanded.has(p.index) || appHit || rules.length <= MAX_CHIPS;
+    const all = expanded.has(id) || appHit || rules.length <= MAX_CHIPS;
     const visibleRules = all ? rules : rules.slice(0, MAX_CHIPS - 1);
     const more = rules.length - visibleRules.length;
     const chips = visibleRules.map((r) =>
       el("li", { className: "chip" + (has(r.exe) ? " hit" : ""), title: r.path ?? r.exe },
         el("span", { className: "name" }, r.exe),
-        el("button", { className: "x", title: "Detach", onclick: () => { config.rules = config.rules.filter((x) => x !== r); save(); } }, "×"),
+        el("button", {
+          className: "x", title: "Detach",
+          onclick: () => { const c = editDeviceConfig(); c.rules = c.rules.filter((x) => x !== r); save(); },
+        }, "×"),
       ),
     );
     const card = el("article", { className: "card profile" + (active ? " active" : "") },
@@ -78,10 +155,12 @@ function render() {
         el("span", { className: "dot" }),
         el("span", { className: "title" + (nameHit ? " hit" : ""), title: p.name }, p.name),
         active ? el("span", { className: "badge" }, "active") : el("span", { className: "muted small" }, `Slot ${p.index + 1}`),
-        el("button", { className: "ghost small", title: "Switch the mouse to this profile now", onclick: () => applyNow(p.index) }, "Apply"),
+        d?.connected
+          ? el("button", { className: "ghost small", title: "Switch the mouse to this profile now", onclick: () => applyNow(p.index) }, "Apply")
+          : "",
       ),
       el("ul", { className: "chips" }, ...chips,
-        more ? el("li", {}, el("button", { className: "more", onclick: () => { expanded.add(p.index); render(); } }, `+${more} more`)) : "",
+        more ? el("li", {}, el("button", { className: "more", onclick: () => { expanded.add(id); render(); } }, `+${more} more`)) : "",
         el("li", {}, el("button", { className: "add", onclick: () => openPicker(p.index) }, "+ Attach app")),
       ),
       isDefault ? el("div", { className: "muted small hint" }, "Used for all other apps") : "",
@@ -91,17 +170,28 @@ function render() {
   }
 
   const empty = $("profiles-empty");
-  empty.hidden = shown > 0 || visible.length === 0;
-  empty.textContent = `No profiles or apps match "${filterBox.value.trim()}"`;
+  if (q && shown === 0) {
+    empty.textContent = `No profiles or apps match "${filterBox.value.trim()}"`;
+  } else if (devicesLoaded && !visible.length) {
+    empty.textContent = d
+      ? "The Keychron Launcher has no profiles stored for this mouse yet. Open it once with the mouse connected, then select Reload."
+      : "Connect your Keychron mouse, then select Reload.";
+  }
+  empty.hidden = !((q && shown === 0) || (devicesLoaded && !visible.length));
   $("profile-count").textContent = q ? `${shown} of ${visible.length}` : "";
   updateFilterVisibility();
+}
 
+function renderDefault() {
   const sel = $<HTMLSelectElement>("default-slot");
+  const visible = profiles().filter((p) => !p.hidden);
+  sel.disabled = !visible.length;
   sel.replaceChildren(
     el("option", { value: "" }, "Leave unchanged"),
-    ...profiles.filter((p) => !p.hidden).map((p) => el("option", { value: String(p.index) }, p.name)),
+    ...visible.map((p) => el("option", { value: String(p.index) }, p.name)),
   );
-  sel.value = config.default_slot == null ? "" : String(config.default_slot);
+  const slot = deviceConfig()?.default_slot;
+  sel.value = slot == null ? "" : String(slot);
 }
 
 /** The filter appears once the cards no longer fit the window (or while it holds a query). */
@@ -117,47 +207,27 @@ function clearFilter() {
   render();
 }
 
-function renderStatus(s: Status) {
-  $("fg").textContent = s.foreground ?? "–";
-  $("applied").textContent = s.applied_slot == null ? "–" : profileName(s.applied_slot);
-  const e = $("err");
-  e.hidden = !s.error;
-  e.textContent = s.error ?? "";
-}
-
-let mouseError = "Looking for mouse…";
-
-function renderMouse() {
-  const pill = $("mouse");
-  if (mouse) {
-    pill.textContent = `Connected · ${profileName(mouse.active_slot)} · ${mouse.dpi} DPI`;
-    pill.className = "pill ok";
-  } else {
-    pill.textContent = mouseError;
-    pill.className = "pill warn";
-  }
-}
-
-async function refreshMouse() {
+async function loadDevices() {
   try {
-    mouse = await invoke<MouseState>("mouse_state");
-  } catch (e) {
-    mouse = null;
-    mouseError = String(e);
+    devices = await invoke<Device[]>("get_devices");
+  } catch {
+    devices = [];
   }
-  renderMouse();
+  devicesLoaded = true;
+  // Keep the remembered device if it still exists; otherwise prefer a connected one.
+  if (!devices.some((d) => d.key === selected)) {
+    selected = (devices.find((d) => d.connected && d.profiles.length) ?? devices.find((d) => d.connected) ?? devices[0])?.key ?? null;
+  }
 }
 
 async function loadProfiles() {
   const errBox = $("profiles-error");
   try {
-    const src = await invoke<Profiles>("load_profiles");
-    profiles = src.profiles;
+    const src = await invoke<Source>("load_profiles");
     $("source").textContent = src.browser;
     $("source").title = src.path;
     errBox.hidden = true;
   } catch (e) {
-    profiles = [];
     errBox.textContent = String(e);
     errBox.hidden = false;
     $("source").textContent = "not found";
@@ -165,18 +235,21 @@ async function loadProfiles() {
 }
 
 async function applyNow(slot: number) {
+  if (!selected) return;
   try {
-    await invoke("apply_slot", { slot });
+    await invoke("apply_slot", { device: selected, slot });
+    const d = device();
+    if (d) d.active_slot = slot;
   } catch (e) {
     alert(String(e));
   }
-  await refreshMouse();
   render();
 }
 
 function attach(exe: string, path: string | null) {
-  config.rules = config.rules.filter((r) => r.exe.toLowerCase() !== exe.toLowerCase());
-  config.rules.push({ exe, slot: pickerSlot, path });
+  const c = editDeviceConfig();
+  c.rules = c.rules.filter((r) => r.exe.toLowerCase() !== exe.toLowerCase());
+  c.rules.push({ exe, slot: pickerSlot, path });
   $<HTMLDialogElement>("picker").close();
   save();
 }
@@ -193,7 +266,7 @@ async function openPicker(slot: number) {
       ...apps
         .filter((a) => !q || a.exe.toLowerCase().includes(q) || a.title.toLowerCase().includes(q))
         .map((a) => {
-          const owner = config.rules.find((r) => r.exe.toLowerCase() === a.exe.toLowerCase());
+          const owner = deviceConfig()?.rules.find((r) => r.exe.toLowerCase() === a.exe.toLowerCase());
           return el("li", {},
             el("button", { type: "button", onclick: () => attach(a.exe, a.path) },
               el("strong", {}, a.exe),
@@ -227,24 +300,36 @@ async function checkUpdate(silent: boolean) {
   }
 }
 
+async function reload() {
+  await loadProfiles();
+  await loadDevices();
+  render();
+}
+
 async function init() {
   config = await invoke<Config>("get_config");
+  config.devices ??= {};
   $("version").textContent = await getVersion();
   $<HTMLInputElement>("autostart").checked = await isEnabled().catch(() => false);
+  status = await invoke<Status>("get_status");
 
-  await refreshMouse();
-  await loadProfiles();
   render();
-  renderStatus(await invoke<Status>("get_status"));
+  await reload();
 
-  await listen<Status>("status", (e) => { renderStatus(e.payload); refreshMouse().then(render); });
-  await listen<Config>("config-changed", (e) => { config = e.payload; render(); });
+  await listen<Status>("status", (e) => {
+    status = e.payload;
+    // The watcher just switched these; reflect it without querying the mice again.
+    for (const d of devices) if (d.key in status.applied) d.active_slot = status.applied[d.key];
+    render();
+  });
+  await listen<Config>("config-changed", (e) => { config = e.payload; config.devices ??= {}; render(); });
 
   $<HTMLInputElement>("enabled").onchange = (e) => { config.enabled = (e.target as HTMLInputElement).checked; save(); };
   $<HTMLInputElement>("auto-update").onchange = (e) => { config.auto_update = (e.target as HTMLInputElement).checked; save(); };
   $<HTMLSelectElement>("default-slot").onchange = (e) => {
+    if (!selected) return;
     const v = (e.target as HTMLSelectElement).value;
-    config.default_slot = v === "" ? null : Number(v);
+    editDeviceConfig().default_slot = v === "" ? null : Number(v);
     save();
   };
   $<HTMLInputElement>("autostart").onchange = async (e) => {
@@ -253,7 +338,7 @@ async function init() {
     $<HTMLInputElement>("autostart").checked = await isEnabled().catch(() => false);
   };
   const filter = $<HTMLInputElement>("profile-filter");
-  filter.oninput = render;
+  filter.oninput = renderCards;
   filter.onkeydown = (e) => { if (e.key === "Escape") { clearFilter(); filter.blur(); } };
   filter.onblur = updateFilterVisibility;
   window.addEventListener("resize", updateFilterVisibility);
@@ -265,7 +350,7 @@ async function init() {
       filter.select();
     }
   });
-  $("reload").onclick = async () => { await refreshMouse(); await loadProfiles(); render(); };
+  $("reload").onclick = reload;
   $("check-update").onclick = () => checkUpdate(false);
   $("install-update").onclick = async () => {
     if (!pendingUpdate) return;

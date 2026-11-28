@@ -8,6 +8,9 @@ foreground application. In-game: profile "cyberpunk2077". Back on the desktop: "
   Launcher; this app picks the changes up on *Reload*.
 - Attach apps to profiles in the UI; pick from running apps or browse for an `.exe`.
 - Choose what happens for all other apps (a fallback profile, or leave unchanged).
+- **Per device**, like the Launcher: each mouse has its own profiles, rules and fallback.
+  With more than one mouse a switcher appears at the top. Only mice the Launcher has
+  profiles for are ever switched, and a mouse without settings here is left alone.
 - Lives in the tray; closing the window keeps it running. *Pause switching* is in the tray menu.
 - Run-at-startup toggle (starts minimized to tray) and auto-update from GitHub Releases.
 
@@ -23,6 +26,13 @@ Captured from `launcher.keychron.com` (WebHID). Vendor interface on usage page `
 
 Short reports (`0xB5`) are 20 bytes, long reports (`0xB3`) 63 bytes. Tested via the
 `3434:D028` receiver with a mouse reporting as `3434:D06F`.
+
+**Which mouse gets the command.** Every Keychron interface on that usage page is first asked
+for its device info. The reply names the mouse behind it (`VID<<16 | PID`, e.g. `875876463`
+for `3434:D06F`), which is also the key the Launcher stores profiles under (`profiles` in
+`launcher.keychron.com`'s localStorage). Commands only go to interfaces that answered with a
+device the Launcher has profiles for. A mouse reachable by cable and receiver at once is
+switched once, through the cable.
 
 ## Development
 

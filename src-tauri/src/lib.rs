@@ -8,6 +8,7 @@ mod winapi;
 use browser::LauncherProfile;
 use config::Config;
 use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -17,17 +18,50 @@ pub struct AppState {
     pub config: Mutex<Config>,
     pub config_path: PathBuf,
     pub status: Mutex<watcher::Status>,
-    /// Profiles of the connected mouse, as read from the Launcher's browser storage.
-    pub profiles: Mutex<Vec<LauncherProfile>>,
+    /// Launcher profiles per device key, read from browser storage.
+    pub launcher: Mutex<BTreeMap<String, Vec<LauncherProfile>>>,
+    /// Mice currently connected and identified over HID.
+    pub devices: Mutex<Vec<hid::Device>>,
     /// Bumped whenever the config changes so the watcher re-applies.
     pub generation: AtomicU64,
 }
 
+impl AppState {
+    /// Connected mice the Launcher has profiles for. Only these are ever switched.
+    pub fn switchable(&self) -> Vec<hid::Device> {
+        let launcher = self.launcher.lock().unwrap();
+        self.devices.lock().unwrap().iter().filter(|d| launcher.contains_key(&d.key())).cloned().collect()
+    }
+
+    pub fn profile(&self, device: &str, slot: u8) -> Option<LauncherProfile> {
+        self.launcher.lock().unwrap().get(device)?.iter().find(|p| p.index == slot).cloned()
+    }
+}
+
+/// Over a receiver the HID product string names the receiver, not the mouse.
+pub fn device_name(d: &hid::Device) -> String {
+    if d.wired {
+        format!("{} (cable)", d.product)
+    } else {
+        format!("Mouse {:04X} via {}", d.vpid & 0xFFFF, d.product)
+    }
+}
+
 #[derive(Serialize)]
-struct Profiles {
+struct Source {
     browser: String,
     path: String,
-    device: Option<String>,
+}
+
+#[derive(Serialize)]
+struct DeviceView {
+    key: String,
+    name: String,
+    connected: bool,
+    wired: bool,
+    active_slot: Option<u8>,
+    dpi: Option<u16>,
+    /// Empty when the Launcher has never seen this device.
     profiles: Vec<LauncherProfile>,
 }
 
@@ -36,17 +70,16 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-/// Reads profiles from browser storage, picks the connected mouse's list and caches it.
-fn refresh_profiles(app: &AppHandle) -> anyhow::Result<Profiles> {
+fn refresh_launcher(app: &AppHandle) -> anyhow::Result<Source> {
     let src = browser::load()?;
-    let vpid = hid::state().ok().and_then(|s| s.mouse_vpid).map(|v| v.to_string());
-    let (device, profiles) = vpid
-        .as_ref()
-        .and_then(|k| src.devices.get(k).map(|p| (Some(k.clone()), p.clone())))
-        .or_else(|| src.devices.iter().next().map(|(k, p)| (Some(k.clone()), p.clone())))
-        .unwrap_or((None, vec![]));
-    *app.state::<AppState>().profiles.lock().unwrap() = profiles.clone();
-    Ok(Profiles { browser: src.browser, path: src.path, device, profiles })
+    *app.state::<AppState>().launcher.lock().unwrap() = src.devices;
+    Ok(Source { browser: src.browser, path: src.path })
+}
+
+pub(crate) fn rediscover(app: &AppHandle) -> Vec<hid::Device> {
+    let found = hid::discover().unwrap_or_default();
+    *app.state::<AppState>().devices.lock().unwrap() = found.clone();
+    found
 }
 
 #[tauri::command]
@@ -63,7 +96,7 @@ fn save_config(app: AppHandle, state: tauri::State<AppState>, config: Config) ->
     if let Some(p) = app.try_state::<tray::TrayPause>() {
         let _ = p.0.set_checked(!enabled);
     }
-    tray::show_slot(&app, state.status.lock().unwrap().applied_slot);
+    tray::refresh(&app);
     Ok(())
 }
 
@@ -73,26 +106,57 @@ fn get_status(state: tauri::State<AppState>) -> watcher::Status {
 }
 
 #[tauri::command]
-fn load_profiles(app: AppHandle) -> CmdResult<Profiles> {
-    let p = refresh_profiles(&app).map_err(err)?;
-    tray::show_slot(&app, app.state::<AppState>().status.lock().unwrap().applied_slot);
-    Ok(p)
+fn load_profiles(app: AppHandle) -> CmdResult<Source> {
+    let src = refresh_launcher(&app).map_err(err)?;
+    app.state::<AppState>().generation.fetch_add(1, Ordering::Relaxed);
+    tray::refresh(&app);
+    Ok(src)
+}
+
+/// All mice the Launcher knows plus any connected ones, with live slot/DPI where reachable.
+#[tauri::command]
+async fn get_devices(app: AppHandle) -> CmdResult<Vec<DeviceView>> {
+    let connected = rediscover(&app);
+    let state = app.state::<AppState>();
+    let launcher = state.launcher.lock().unwrap().clone();
+    let keys: BTreeSet<String> = launcher.keys().cloned().chain(connected.iter().map(|d| d.key())).collect();
+    Ok(keys
+        .into_iter()
+        .map(|key| {
+            let dev = connected.iter().find(|d| d.key() == key);
+            let live = dev.and_then(|d| hid::state(d).ok());
+            DeviceView {
+                name: dev
+                    .map(device_name)
+                    .unwrap_or_else(|| format!("Mouse {:04X}", key.parse::<u32>().unwrap_or(0) & 0xFFFF)),
+                connected: dev.is_some(),
+                wired: dev.is_some_and(|d| d.wired),
+                active_slot: live.as_ref().map(|s| s.active_slot),
+                dpi: live.map(|s| s.dpi),
+                profiles: launcher.get(&key).cloned().unwrap_or_default(),
+                key,
+            }
+        })
+        .collect())
 }
 
 #[tauri::command]
-fn mouse_state() -> CmdResult<hid::MouseState> {
-    hid::state().map_err(err)
-}
-
-#[tauri::command]
-fn apply_slot(app: AppHandle, state: tauri::State<AppState>, slot: u8) -> CmdResult<()> {
-    hid::set_slot(slot).map_err(err)?;
+fn apply_slot(app: AppHandle, state: tauri::State<AppState>, device: String, slot: u8) -> CmdResult<()> {
+    let find = || state.switchable().into_iter().find(|d| d.key() == device);
+    let dev = match find() {
+        Some(d) => d,
+        None => {
+            rediscover(&app);
+            find().ok_or("That mouse isn't connected, or the Launcher has no profiles for it.")?
+        }
+    };
+    hid::set_slot(&dev, slot).map_err(err)?;
     let status = {
         let mut s = state.status.lock().unwrap();
-        s.applied_slot = Some(slot);
+        s.applied.insert(device, slot);
         s.clone()
     };
-    tray::show_slot(&app, Some(slot));
+    tray::refresh(&app);
     let _ = app.emit("status", status);
     Ok(())
 }
@@ -119,7 +183,7 @@ pub(crate) fn set_enabled(app: &AppHandle, enabled: bool) {
     };
     let _ = cfg.save(&state.config_path);
     state.generation.fetch_add(1, Ordering::Relaxed);
-    tray::show_slot(app, state.status.lock().unwrap().applied_slot);
+    tray::refresh(app);
     let _ = app.emit("config-changed", cfg);
 }
 
@@ -141,13 +205,22 @@ pub fn run() {
                 config: Mutex::new(config),
                 config_path,
                 status: Mutex::new(Default::default()),
-                profiles: Mutex::new(vec![]),
+                launcher: Mutex::new(BTreeMap::new()),
+                devices: Mutex::new(vec![]),
                 generation: AtomicU64::new(0),
             });
             tray::build(app.handle())?;
             let handle = app.handle().clone();
             std::thread::spawn(move || {
-                let _ = refresh_profiles(&handle);
+                match refresh_launcher(&handle) {
+                    Ok(src) => eprintln!(
+                        "[launcher] {} devices from {}",
+                        handle.state::<AppState>().launcher.lock().unwrap().len(),
+                        src.browser
+                    ),
+                    Err(e) => eprintln!("[launcher] {e:#}"),
+                }
+                handle.state::<AppState>().generation.fetch_add(1, Ordering::Relaxed);
             });
             watcher::spawn(app.handle().clone());
             if !std::env::args().any(|a| a == "--minimized") {
@@ -167,7 +240,7 @@ pub fn run() {
             save_config,
             get_status,
             load_profiles,
-            mouse_state,
+            get_devices,
             apply_slot,
             running_apps
         ])

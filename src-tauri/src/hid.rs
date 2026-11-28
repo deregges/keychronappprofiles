@@ -6,9 +6,16 @@
 //!   switch slot : B5  0e <slot> 03
 //!   read active : B3  06 00   -> B4  06 <slot> 00 00 00 <dpi LE16> ...
 //!   device info : B5  02 01   -> B6  02 04 00 <vid LE16> <pid LE16> ...
+//!
+//! Every matching interface is asked for its device info first. Commands only
+//! go to devices identified that way, so other Keychron hardware is never sent
+//! bytes meant for a mouse.
 
 use anyhow::{anyhow, bail, Result};
 use hidapi::{HidApi, HidDevice};
+use serde::Serialize;
+use std::ffi::CString;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub const VID: u16 = 0x3434;
@@ -16,24 +23,41 @@ const USAGE_PAGE: u16 = 0xFFC1;
 const SHORT: (u8, usize) = (0xB5, 20);
 const LONG: (u8, usize) = (0xB3, 63);
 
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct MouseState {
-    /// Product ID of the receiver / interface we talk through.
-    pub link_pid: u16,
-    /// "VID<<16 | PID" of the mouse itself, as the Launcher keys profiles.
-    pub mouse_vpid: Option<u32>,
-    pub active_slot: u8,
-    pub dpi: u16,
+/// One HidApi for the whole process; also serializes all HID traffic.
+static API: Mutex<Option<HidApi>> = Mutex::new(None);
+
+fn with_api<T>(f: impl FnOnce(&mut HidApi) -> Result<T>) -> Result<T> {
+    let mut guard = API.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = Some(HidApi::new()?);
+    }
+    f(guard.as_mut().unwrap())
 }
 
-fn open() -> Result<(HidDevice, u16)> {
-    let api = HidApi::new()?;
-    let info = api
-        .device_list()
-        .find(|d| d.vendor_id() == VID && d.usage_page() == USAGE_PAGE)
-        .ok_or_else(|| anyhow!("Keychron mouse not found"))?;
-    let pid = info.product_id();
-    Ok((info.open_device(&api)?, pid))
+/// A mouse reachable through one HID interface (its receiver or its cable).
+#[derive(Debug, Clone, Serialize)]
+pub struct Device {
+    /// `VID<<16 | PID` of the mouse itself, the key the Launcher stores profiles under.
+    pub vpid: u32,
+    /// Product ID of the interface we talk through (receiver or mouse).
+    pub link_pid: u16,
+    /// True when connected by cable (the interface is the mouse itself).
+    pub wired: bool,
+    pub product: String,
+    #[serde(skip)]
+    path: CString,
+}
+
+impl Device {
+    pub fn key(&self) -> String {
+        self.vpid.to_string()
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SlotState {
+    pub active_slot: u8,
+    pub dpi: u16,
 }
 
 fn send(dev: &HidDevice, (report, len): (u8, usize), payload: &[u8]) -> Result<()> {
@@ -44,48 +68,101 @@ fn send(dev: &HidDevice, (report, len): (u8, usize), payload: &[u8]) -> Result<(
     Ok(())
 }
 
-fn read_reply(dev: &HidDevice, report: u8, cmd: u8) -> Result<Vec<u8>> {
-    let deadline = Instant::now() + Duration::from_millis(800);
+fn read_reply(dev: &HidDevice, report: u8, cmd: u8, timeout: Duration) -> Result<Vec<u8>> {
+    let deadline = Instant::now() + timeout;
     let mut buf = [0u8; 128];
     while Instant::now() < deadline {
-        let n = dev.read_timeout(&mut buf, 100)?;
+        let n = dev.read_timeout(&mut buf, 50)?;
         if n >= 2 && buf[0] == report && buf[1] == cmd {
             return Ok(buf[1..n].to_vec());
         }
     }
-    bail!("no reply from mouse (report {report:#x}, cmd {cmd:#x})")
+    bail!("no reply (report {report:#x}, cmd {cmd:#x})")
 }
 
-fn read_state(dev: &HidDevice, link_pid: u16) -> Result<MouseState> {
+/// Asks an interface which mouse is behind it.
+fn identify(dev: &HidDevice) -> Result<u32> {
     send(dev, SHORT, &[0x02, 0x01])?;
-    let info = read_reply(dev, 0xB6, 0x02).ok();
-    let mouse_vpid = info.filter(|r| r.len() >= 7).map(|r| {
-        let vid = u16::from_le_bytes([r[3], r[4]]) as u32;
-        let pid = u16::from_le_bytes([r[5], r[6]]) as u32;
-        (vid << 16) | pid
-    });
-
-    send(dev, LONG, &[0x06, 0x00])?;
-    let r = read_reply(dev, 0xB4, 0x06)?;
-    if r.len() < 7 {
-        bail!("short profile reply");
+    let r = read_reply(dev, 0xB6, 0x02, Duration::from_millis(500))?;
+    if r.len() < 7 || r[1] != 0x04 {
+        bail!("unexpected device info reply");
     }
-    Ok(MouseState {
-        link_pid,
-        mouse_vpid,
-        active_slot: r[1],
-        dpi: u16::from_le_bytes([r[5], r[6]]),
+    let vid = u16::from_le_bytes([r[3], r[4]]);
+    let pid = u16::from_le_bytes([r[5], r[6]]);
+    if vid != VID {
+        bail!("device info names vendor {vid:#06x}");
+    }
+    Ok(((vid as u32) << 16) | pid as u32)
+}
+
+/// Finds every Keychron mouse that answers the device-info query.
+/// A mouse reachable twice (cable and receiver) is listed once, preferring the cable.
+pub fn discover() -> Result<Vec<Device>> {
+    with_api(|api| {
+        api.refresh_devices()?;
+        let mut found: Vec<Device> = vec![];
+        let infos: Vec<_> = api
+            .device_list()
+            .filter(|d| d.vendor_id() == VID && d.usage_page() == USAGE_PAGE)
+            .cloned()
+            .collect();
+        for info in infos {
+            let Ok(dev) = api.open_path(info.path()) else { continue };
+            let Ok(vpid) = identify(&dev) else { continue };
+            let wired = (vpid & 0xFFFF) as u16 == info.product_id();
+            let device = Device {
+                vpid,
+                link_pid: info.product_id(),
+                wired,
+                product: info.product_string().unwrap_or("Keychron mouse").trim().to_string(),
+                path: info.path().to_owned(),
+            };
+            match found.iter_mut().find(|d| d.vpid == vpid) {
+                Some(existing) if wired && !existing.wired => *existing = device,
+                Some(_) => {}
+                None => found.push(device),
+            }
+        }
+        Ok(found)
     })
 }
 
-pub fn state() -> Result<MouseState> {
-    let (dev, pid) = open()?;
-    read_state(&dev, pid)
+/// Paths of all candidate interfaces. Cheap (no device I/O); used to notice plug/unplug.
+pub fn interface_paths() -> Vec<CString> {
+    with_api(|api| {
+        api.refresh_devices()?;
+        let mut v: Vec<CString> = api
+            .device_list()
+            .filter(|d| d.vendor_id() == VID && d.usage_page() == USAGE_PAGE)
+            .map(|d| d.path().to_owned())
+            .collect();
+        v.sort();
+        Ok(v)
+    })
+    .unwrap_or_default()
 }
 
-pub fn set_slot(slot: u8) -> Result<()> {
-    let (dev, _) = open()?;
-    send(&dev, SHORT, &[0x0E, slot, 0x03])
+fn open(api: &HidApi, d: &Device) -> Result<HidDevice> {
+    api.open_path(&d.path).map_err(|e| anyhow!("{} not reachable: {e}", d.product))
+}
+
+pub fn state(d: &Device) -> Result<SlotState> {
+    with_api(|api| {
+        let dev = open(api, d)?;
+        send(&dev, LONG, &[0x06, 0x00])?;
+        let r = read_reply(&dev, 0xB4, 0x06, Duration::from_millis(800))?;
+        if r.len() < 7 {
+            bail!("short profile reply");
+        }
+        Ok(SlotState { active_slot: r[1], dpi: u16::from_le_bytes([r[5], r[6]]) })
+    })
+}
+
+pub fn set_slot(d: &Device, slot: u8) -> Result<()> {
+    with_api(|api| {
+        let dev = open(api, d)?;
+        send(&dev, SHORT, &[0x0E, slot, 0x03])
+    })
 }
 
 #[cfg(test)]
@@ -94,6 +171,8 @@ mod live_tests {
     #[test]
     #[ignore]
     fn live_mouse_state() {
-        println!("{:?}", super::state().expect("state"));
+        for d in super::discover().expect("discover") {
+            println!("{d:?} -> {:?}", super::state(&d));
+        }
     }
 }
