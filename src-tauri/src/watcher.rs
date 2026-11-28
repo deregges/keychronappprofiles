@@ -37,6 +37,7 @@ pub fn spawn(app: AppHandle) {
                 last_exe.clear();
                 continue;
             }
+            // Some shell windows (taskbar, tray flyouts) can't be queried; leave the profile alone.
             let Some(fg) = winapi::foreground_app() else { continue };
             if fg.exe.eq_ignore_ascii_case(&own_exe) {
                 continue; // don't react to our own settings window
@@ -55,6 +56,7 @@ pub fn spawn(app: AppHandle) {
 
             let mut status = state.status.lock().unwrap().clone();
             status.foreground = Some(fg.exe.clone());
+            eprintln!("[watcher] foreground {} -> target {:?} (last sent {:?})", fg.exe, cfg.target_for(&fg.exe), last_sent);
             if let Some(target) = cfg.target_for(&fg.exe) {
                 if last_sent != Some(target) {
                     match hid::set_slot(target) {
@@ -65,6 +67,7 @@ pub fn spawn(app: AppHandle) {
                             crate::tray::show_slot(&app, Some(target));
                         }
                         Err(e) => {
+                            eprintln!("[watcher] switching to slot {target} failed: {e:#}");
                             status.error = Some(e.to_string());
                             retry_at = Some(Instant::now() + RETRY);
                         }
