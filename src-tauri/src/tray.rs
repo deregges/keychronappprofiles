@@ -91,7 +91,7 @@ pub fn refresh(app: &AppHandle) {
         let Some(&slot) = applied.get(&d.key()) else { continue };
         let profile = state.profile(&d.key(), slot);
         let name = profile.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| format!("slot {}", slot + 1));
-        lines.push(if devices.len() > 1 { format!("Mouse {:04X}: {name}", d.vpid & 0xFFFF) } else { name });
+        lines.push(if devices.len() > 1 { format!("Mouse {:04X}: {name}", d.pid()) } else { name });
         if i == 0 {
             first_color = Some(profile.and_then(|p| parse_hex(&p.color)).unwrap_or([160, 160, 160]));
         }

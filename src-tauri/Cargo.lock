@@ -2191,6 +2191,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kap"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "keychron-hid",
+]
+
+[[package]]
 name = "keyboard-types"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2205,7 +2213,7 @@ name = "keychron-app-profiles"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "hidapi",
+ "keychron-hid",
  "log",
  "rusty-leveldb",
  "serde",
@@ -2220,6 +2228,15 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "windows 0.58.0",
+]
+
+[[package]]
+name = "keychron-hid"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hidapi",
+ "serde",
 ]
 
 [[package]]

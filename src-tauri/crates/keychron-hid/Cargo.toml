@@ -1,0 +1,11 @@
+[package]
+name = "keychron-hid"
+version.workspace = true
+description = "Read and switch the onboard profile of Keychron mice over HID"
+edition.workspace = true
+publish = false
+
+[dependencies]
+hidapi = "2"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }

@@ -54,6 +54,29 @@ Launcher was used in several browsers, each mouse's list comes from the most rec
 written one. Startup reads the remembered locations first (milliseconds), then runs the full
 search (about 2 s) in the background.
 
+## Command line
+
+`kap.exe` (attached to each GitHub Release) switches profiles by hand. It talks to the mouse
+directly and doesn't use the browser data or the app's rules, so profiles are numbered slots.
+
+```powershell
+kap devices                    # connected mice: key, active slot, DPI, receiver or cable
+kap profiles [-d DEVICE]       # slots of one mouse, active one marked
+kap switch 2 [-d DEVICE]       # switch to slot 2 and read it back
+```
+
+`-d` is only needed with more than one mouse: the number from `kap devices`, the product ID
+(`D06F`), `3434:D06F`, or the key (`875876463`). Exit codes: 0 success, 1 failure, 2 usage error.
+Works alongside the app; if the app's auto-switch is on, it re-applies its rules on the next
+foreground change.
+
+## Code layout
+
+- `src-tauri/crates/keychron-hid` — the HID protocol (discovery, read and switch slots)
+- `src-tauri/crates/kap` — the CLI
+- `src-tauri/src` — the tray app: browser storage, rules, watcher, tray
+- `src` — the UI; `dev/preview.html` previews it in a browser with a mocked backend
+
 ## Development
 
 Requirements: Node 20+, Rust stable, WebView2 (preinstalled on Windows 11).
@@ -66,7 +89,7 @@ npm run tauri dev
 Live hardware tests (need the mouse connected and Launcher data in a browser):
 
 ```powershell
-cd src-tauri; cargo test live_ -- --ignored --nocapture
+cd src-tauri; cargo test --workspace live_ -- --ignored --nocapture
 ```
 
 ## Releasing
@@ -74,11 +97,11 @@ cd src-tauri; cargo test live_ -- --ignored --nocapture
 1. One-time: add repository secrets
    - `TAURI_SIGNING_PRIVATE_KEY`: contents of the updater private key
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: its password (empty if none)
-2. Bump `version` in `package.json` and `src-tauri/Cargo.toml`.
+2. Bump `version` in `package.json` and `[workspace.package]` in `src-tauri/Cargo.toml`.
 3. Commit, tag and push: `git tag v0.2.0; git push --tags`.
 
 The `Release` workflow builds the NSIS installer, signs the update and publishes a GitHub
-Release including `latest.json`, which installed copies poll for updates.
+Release including `latest.json`, which installed copies poll for updates, plus `kap.exe`.
 
 The updater only accepts builds signed with the matching private key. Keep it safe:
 losing it means existing installs can no longer auto-update.

@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 
 pub const VID: u16 = 0x3434;
 const USAGE_PAGE: u16 = 0xFFC1;
+/// Onboard slots per mouse. The protocol has no known query for this; every mouse
+/// seen in Launcher data so far has 5.
+pub const ASSUMED_SLOTS: u8 = 5;
 const SHORT: (u8, usize) = (0xB5, 20);
 const LONG: (u8, usize) = (0xB3, 63);
 
@@ -49,8 +52,23 @@ pub struct Device {
 }
 
 impl Device {
+    /// The Launcher's key for this mouse: `VID<<16 | PID` in decimal.
     pub fn key(&self) -> String {
         self.vpid.to_string()
+    }
+
+    /// The mouse's own product ID (not the receiver's).
+    pub fn pid(&self) -> u16 {
+        (self.vpid & 0xFFFF) as u16
+    }
+
+    /// Over a receiver the HID product string names the receiver, not the mouse.
+    pub fn name(&self) -> String {
+        if self.wired {
+            format!("{} (cable)", self.product)
+        } else {
+            format!("Mouse {:04X} via {}", self.pid(), self.product)
+        }
     }
 }
 

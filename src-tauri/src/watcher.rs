@@ -48,7 +48,7 @@ pub fn spawn(app: AppHandle) {
                     eprintln!(
                         "[watcher] {} interface(s), mice: {:?}, switchable: {}",
                         paths.len(),
-                        found.iter().map(crate::device_name).collect::<Vec<_>>(),
+                        found.iter().map(hid::Device::name).collect::<Vec<_>>(),
                         state.switchable().len()
                     );
                     devices_changed = true;
@@ -88,15 +88,15 @@ pub fn spawn(app: AppHandle) {
                 if last_sent.get(&key) == Some(&target) {
                     continue;
                 }
-                eprintln!("[watcher] {} -> {} slot {target}", fg.exe, crate::device_name(&dev));
+                eprintln!("[watcher] {} -> {} slot {target}", fg.exe, dev.name());
                 match hid::set_slot(&dev, target) {
                     Ok(()) => {
                         last_sent.insert(key.clone(), target);
                         status.applied.insert(key, target);
                     }
                     Err(e) => {
-                        eprintln!("[watcher] switching {} failed: {e:#}", crate::device_name(&dev));
-                        status.error = Some(format!("{}: {e}", crate::device_name(&dev)));
+                        eprintln!("[watcher] switching {} failed: {e:#}", dev.name());
+                        status.error = Some(format!("{}: {e}", dev.name()));
                         failed = true;
                     }
                 }

@@ -1,10 +1,11 @@
 mod browser;
 mod browser_locate;
 mod config;
-mod hid;
 mod tray;
 mod watcher;
 mod winapi;
+
+pub(crate) use keychron_hid as hid;
 
 use browser::LauncherProfile;
 use config::Config;
@@ -29,9 +30,6 @@ pub struct AppState {
     /// Bumped whenever the config changes so the watcher re-applies.
     pub generation: AtomicU64,
 }
-
-/// Onboard slots shown when the Launcher's names for a mouse can't be found.
-const FALLBACK_SLOTS: u8 = 5;
 
 impl AppState {
     /// Connected mice that identified themselves over the profile protocol. The Launcher's
@@ -58,18 +56,9 @@ impl AppState {
 }
 
 fn placeholder_profiles() -> Vec<LauncherProfile> {
-    (0..FALLBACK_SLOTS)
+    (0..hid::ASSUMED_SLOTS)
         .map(|i| LauncherProfile { name: format!("Slot {}", i + 1), index: i, color: String::new(), icon: String::new(), hidden: false })
         .collect()
-}
-
-/// Over a receiver the HID product string names the receiver, not the mouse.
-pub fn device_name(d: &hid::Device) -> String {
-    if d.wired {
-        format!("{} (cable)", d.product)
-    } else {
-        format!("Mouse {:04X} via {}", d.vpid & 0xFFFF, d.product)
-    }
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -213,7 +202,7 @@ async fn get_devices(app: AppHandle) -> CmdResult<Vec<DeviceView>> {
             DeviceView {
                 named,
                 name: dev
-                    .map(device_name)
+                    .map(hid::Device::name)
                     .unwrap_or_else(|| format!("Mouse {:04X}", key.parse::<u32>().unwrap_or(0) & 0xFFFF)),
                 connected: dev.is_some(),
                 wired: dev.is_some_and(|d| d.wired),

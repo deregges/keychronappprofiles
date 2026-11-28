@@ -1,7 +1,15 @@
 [package]
 name = "keychron-app-profiles"
-version = "0.1.0"
+version.workspace = true
 description = "Switch Keychron mouse profiles based on the foreground app"
+edition.workspace = true
+
+[workspace]
+members = [".", "crates/keychron-hid", "crates/kap"]
+
+# One version for the app, the CLI and the protocol crate; keep in sync with package.json.
+[workspace.package]
+version = "0.1.0"
 edition = "2021"
 
 [lib]
@@ -20,7 +28,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-hidapi = "2"
+keychron-hid = { path = "crates/keychron-hid" }
 rusty-leveldb = "3"
 tempfile = "3"
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }

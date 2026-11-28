@@ -1,0 +1,10 @@
+[package]
+name = "kap"
+version.workspace = true
+description = "Command-line profile switching for Keychron mice"
+edition.workspace = true
+publish = false
+
+[dependencies]
+keychron-hid = { path = "../keychron-hid" }
+anyhow = "1"
