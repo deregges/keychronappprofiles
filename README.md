@@ -3,14 +3,15 @@
 A Windows tray app that switches your Keychron mouse's **onboard profile** based on the
 foreground application. In-game: profile "cyberpunk2077". Back on the desktop: "main".
 
-- Profiles (names, colors, slots) are read from the **Keychron Launcher's browser storage**
-  (Brave, Chrome or Edge, whichever was used most recently). Rename or recolor them in the
-  Launcher; this app picks the changes up on *Reload*.
+- Profile names and colors are read from the **Keychron Launcher's browser storage**, in any
+  Chromium-based browser (see below). Rename or recolor them in the Launcher; this app picks
+  the changes up on *Reload*. If they can't be found, slots show as "Slot 1–5" and switching
+  still works.
 - Attach apps to profiles in the UI; pick from running apps or browse for an `.exe`.
 - Choose what happens for all other apps (a fallback profile, or leave unchanged).
 - **Per device**, like the Launcher: each mouse has its own profiles, rules and fallback.
-  With more than one mouse a switcher appears at the top. Only mice the Launcher has
-  profiles for are ever switched, and a mouse without settings here is left alone.
+  With more than one mouse a switcher appears at the top. A mouse without settings here is
+  left alone.
 - Lives in the tray; closing the window keeps it running. *Pause switching* is in the tray menu.
 - Run-at-startup toggle (starts minimized to tray) and auto-update from GitHub Releases.
 
@@ -29,10 +30,29 @@ Short reports (`0xB5`) are 20 bytes, long reports (`0xB3`) 63 bytes. Tested via 
 
 **Which mouse gets the command.** Every Keychron interface on that usage page is first asked
 for its device info. The reply names the mouse behind it (`VID<<16 | PID`, e.g. `875876463`
-for `3434:D06F`), which is also the key the Launcher stores profiles under (`profiles` in
-`launcher.keychron.com`'s localStorage). Commands only go to interfaces that answered with a
-device the Launcher has profiles for. A mouse reachable by cable and receiver at once is
-switched once, through the cable.
+for `3434:D06F`), which is also the key the Launcher stores profiles under. Commands only go
+to interfaces that answered that query, so other Keychron hardware never receives them. A
+mouse reachable by cable and receiver at once is switched once, through the cable.
+
+## Where profile names come from
+
+The Launcher keeps them in `localStorage` of `https://launcher.keychron.com`, key `profiles`:
+a JSON map from device key to that mouse's profile list. The app finds that database
+without a list of browser names:
+
+1. Any folder with a `Local State` file is a Chromium "user data" folder; its profile
+   folders (`Default`, `Profile 1`, …, or the folder itself for Opera) hold
+   `Local Storage\leveldb`. These are searched under `%LOCALAPPDATA%` and `%APPDATA%`
+   (three levels deep) and in Microsoft Store apps' `LocalCache`.
+2. Running browsers: `--user-data-dir=` from their command line, and folders near portable
+   browsers (detected by `chrome_elf.dll` next to the executable).
+3. Folders added under *Browser folders…*, and locations where data was found before
+   (`launcher-locations.json` next to `config.json`).
+
+Databases are only copied and opened if their files contain `launcher.keychron`. When the
+Launcher was used in several browsers, each mouse's list comes from the most recently
+written one. Startup reads the remembered locations first (milliseconds), then runs the full
+search (about 2 s) in the background.
 
 ## Development
 

@@ -1,7 +1,9 @@
 //! Reads the Keychron Launcher's profile list from Chromium-based browser storage
-//! (localStorage of https://launcher.keychron.com). The browser keeps the LevelDB
-//! locked while running, so the files are copied with shared read access first.
+//! (localStorage of https://launcher.keychron.com). Where to look is decided by
+//! [`crate::browser_locate`]. Browsers keep the LevelDB locked while running, so
+//! matching databases are copied with shared read access before opening.
 
+use crate::browser_locate::{self, Location};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -10,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 const ORIGIN: &str = "https://launcher.keychron.com";
+/// Cheap check before copying a database: the origin appears in its key prefix.
+const MARKER: &[u8] = b"launcher.keychron";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LauncherProfile {
@@ -23,43 +27,45 @@ pub struct LauncherProfile {
     pub hidden: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct ProfileSource {
-    pub browser: String,
+pub type DeviceProfiles = BTreeMap<String, Vec<LauncherProfile>>;
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct SourceInfo {
+    pub label: String,
     pub path: String,
-    /// Device "VPID" (VID<<16|PID, decimal string) -> profiles.
-    pub devices: BTreeMap<String, Vec<LauncherProfile>>,
+    /// Device keys this source supplied after merging.
+    pub devices: Vec<String>,
 }
 
-fn candidate_roots() -> Vec<(String, PathBuf)> {
-    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default();
-    vec![
-        ("Brave".into(), local.join(r"BraveSoftware\Brave-Browser\User Data")),
-        ("Chrome".into(), local.join(r"Google\Chrome\User Data")),
-        ("Edge".into(), local.join(r"Microsoft\Edge\User Data")),
-    ]
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct LauncherData {
+    /// Device key ("VID<<16|PID" in decimal) -> profiles, merged across sources.
+    pub devices: DeviceProfiles,
+    pub sources: Vec<SourceInfo>,
+    /// Number of browser profiles looked at.
+    pub searched: usize,
 }
 
-/// All `Local Storage\leveldb` dirs, newest first.
-fn leveldb_dirs() -> Vec<(String, PathBuf, SystemTime)> {
-    let mut out = vec![];
-    for (browser, root) in candidate_roots() {
-        let Ok(entries) = fs::read_dir(&root) else { continue };
-        for e in entries.flatten() {
-            let dir = e.path().join(r"Local Storage\leveldb");
-            if dir.is_dir() {
-                let mtime = newest_mtime(&dir).unwrap_or(SystemTime::UNIX_EPOCH);
-                let label = format!("{browser} ({})", e.file_name().to_string_lossy());
-                out.push((label, dir, mtime));
-            }
-        }
-    }
-    out.sort_by(|a, b| b.2.cmp(&a.2));
-    out
+fn newest_mtime(dir: &Path) -> SystemTime {
+    fs::read_dir(dir)
+        .ok()
+        .and_then(|it| it.flatten().filter_map(|e| e.metadata().ok()?.modified().ok()).max())
+        .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
-fn newest_mtime(dir: &Path) -> Option<SystemTime> {
-    fs::read_dir(dir).ok()?.flatten().filter_map(|e| e.metadata().ok()?.modified().ok()).max()
+fn has_marker(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else { return false };
+    entries.flatten().any(|e| {
+        let p = e.path();
+        let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("");
+        (ext == "log" || ext == "ldb")
+            && fs::read(&p).is_ok_and(|bytes| bytes.windows(MARKER.len()).any(|w| w == MARKER))
+    })
+}
+
+#[cfg(test)]
+pub fn has_marker_pub(dir: &Path) -> bool {
+    has_marker(dir)
 }
 
 fn copy_db(src: &Path) -> Result<tempfile::TempDir> {
@@ -89,7 +95,7 @@ fn decode_value(v: &[u8]) -> Option<String> {
     }
 }
 
-fn read_profiles(dir: &Path) -> Result<Option<BTreeMap<String, Vec<LauncherProfile>>>> {
+fn read_profiles(dir: &Path) -> Result<Option<DeviceProfiles>> {
     let tmp = copy_db(dir)?;
     let mut opt = rusty_leveldb::Options::default();
     opt.create_if_missing = false;
@@ -97,7 +103,7 @@ fn read_profiles(dir: &Path) -> Result<Option<BTreeMap<String, Vec<LauncherProfi
     let key = [b"_", ORIGIN.as_bytes(), b"\x00\x01profiles"].concat();
     let Some(raw) = db.get(&key) else { return Ok(None) };
     let text = decode_value(&raw).ok_or_else(|| anyhow!("unknown value encoding"))?;
-    let mut devices: BTreeMap<String, Vec<LauncherProfile>> = serde_json::from_str(&text)?;
+    let mut devices: DeviceProfiles = serde_json::from_str(&text)?;
     // The Launcher allows blank names; show those the way it numbers them.
     for p in devices.values_mut().flatten() {
         if p.name.trim().is_empty() {
@@ -107,23 +113,45 @@ fn read_profiles(dir: &Path) -> Result<Option<BTreeMap<String, Vec<LauncherProfi
     Ok(Some(devices))
 }
 
-/// Finds the most recently used browser profile that has Keychron Launcher data.
-pub fn load() -> Result<ProfileSource> {
-    let mut errors = vec![];
-    for (browser, dir, _) in leveldb_dirs() {
-        match read_profiles(&dir) {
-            Ok(Some(devices)) => {
-                return Ok(ProfileSource { browser, path: dir.display().to_string(), devices })
-            }
-            Ok(None) => {}
-            Err(e) => errors.push(format!("{browser}: {e}")),
+/// Does this folder (anything a user might pick) contain Launcher data?
+pub fn folder_has_data(folder: &Path) -> bool {
+    !read_all(browser_locate::locations_in(folder)).devices.is_empty()
+}
+
+/// Reads Launcher data and merges it. `full` searches the whole machine; otherwise only
+/// the user-added and remembered locations are read.
+pub fn load(user_folders: &[PathBuf], remembered: &[PathBuf], full: bool) -> LauncherData {
+    read_all(browser_locate::candidates(user_folders, remembered, full))
+}
+
+fn read_all(candidates: Vec<Location>) -> LauncherData {
+    let searched = candidates.len();
+
+    let mut found: Vec<(Location, SystemTime, DeviceProfiles)> = vec![];
+    for loc in candidates {
+        if !loc.trusted && !has_marker(&loc.dir) {
+            continue;
+        }
+        if let Ok(Some(devices)) = read_profiles(&loc.dir) {
+            let mtime = newest_mtime(&loc.dir);
+            found.push((loc, mtime, devices));
         }
     }
-    if errors.is_empty() {
-        Err(anyhow!("No Keychron Launcher data found in Brave, Chrome or Edge. Open launcher.keychron.com once with the mouse connected."))
-    } else {
-        Err(anyhow!("No Keychron Launcher data found ({})", errors.join("; ")))
+    // Newest source first: for each device, the browser the Launcher was used in last wins.
+    found.sort_by(|a, b| b.1.cmp(&a.1));
+
+    let mut data = LauncherData { searched, ..Default::default() };
+    for (loc, _, devices) in found {
+        let mut supplied = vec![];
+        for (key, profiles) in devices {
+            if !data.devices.contains_key(&key) {
+                data.devices.insert(key.clone(), profiles);
+                supplied.push(key);
+            }
+        }
+        data.sources.push(SourceInfo { label: loc.label, path: loc.dir.display().to_string(), devices: supplied });
     }
+    data
 }
 
 #[cfg(test)]
@@ -132,9 +160,13 @@ mod live_tests {
     #[test]
     #[ignore]
     fn live_browser_profiles() {
-        let src = super::load().expect("load");
-        println!("{} @ {}", src.browser, src.path);
-        for (dev, ps) in &src.devices {
+        let t = std::time::Instant::now();
+        let data = super::load(&[], &[], true);
+        println!("searched {} browser profiles in {:?}", data.searched, t.elapsed());
+        for s in &data.sources {
+            println!("source {} @ {} -> {:?}", s.label, s.path, s.devices);
+        }
+        for (dev, ps) in &data.devices {
             println!("device {dev}: {:?}", ps.iter().map(|p| (p.index, &p.name, p.hidden)).collect::<Vec<_>>());
         }
     }

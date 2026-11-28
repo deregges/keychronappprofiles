@@ -36,9 +36,12 @@
     </section>
 
     <main>
+      <p id="names-note" class="note" hidden>
+        This mouse's profile names weren't found in any browser, so its slots are shown by number. Switching works either way.
+        <button id="names-note-btn" class="link">Browser folders…</button>
+      </p>
       <div id="profiles" class="profiles"></div>
       <p id="profiles-empty" class="empty muted" hidden></p>
-      <p id="profiles-error" class="error block" hidden></p>
     </main>
 
     <footer class="settings">
@@ -57,8 +60,9 @@
         <label class="check"><input type="checkbox" id="autostart" /> Run at startup</label>
       </div>
       <div class="group source">
-        <span class="muted">Profiles from</span> <span id="source">–</span>
-        <button id="reload" class="ghost small">Reload</button>
+        <span class="muted">Profile names from</span>
+        <button id="sources-btn" class="link" title="Where profile names are read from">–</button>
+        <button id="reload" class="ghost small" title="Search all browsers again and look for mice">Reload</button>
       </div>
     </footer>
 
@@ -71,6 +75,30 @@
         <div class="actions">
           <button type="button" id="browse" class="ghost">Browse for .exe…</button>
           <button value="cancel" class="ghost">Cancel</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="browsers">
+      <form method="dialog">
+        <h2>Browser folders</h2>
+        <p class="muted small">
+          Profile names and colors come from the Keychron Launcher's storage in your browser. Every
+          Chromium-based browser in its usual location is searched automatically, plus running browsers
+          started with a custom profile folder.
+        </p>
+        <h3>Found in</h3>
+        <ul id="sources-list" class="folder-list"></ul>
+        <p id="searched" class="muted small"></p>
+        <h3>Added folders</h3>
+        <ul id="folders-list" class="folder-list"></ul>
+        <p id="folder-error" class="error small" hidden></p>
+        <div class="actions">
+          <span class="row-gap">
+            <button type="button" id="add-folder" class="ghost">Add folder…</button>
+            <button type="button" id="search-again" class="ghost">Search again</button>
+          </span>
+          <button value="close" class="ghost">Close</button>
         </div>
       </form>
     </dialog>

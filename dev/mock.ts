@@ -19,14 +19,22 @@ const mk = (count: number, offset = 0) => Array.from({ length: count }, (_, i) =
   name: names[(i + offset) % names.length], index: i, color: colors[(i + offset) % colors.length], icon: "", hidden: false,
 }));
 
+const slots = Array.from({ length: 5 }, (_, i) => ({ name: `Slot ${i + 1}`, index: i, color: "", icon: "", hidden: false }));
 const devices = [
-  { key: "875876463", name: "Mouse D06F via Keychron Ultra-Link 8K", connected: true, wired: false, active_slot: 1, dpi: 8000, profiles: mk(n) },
-  { key: "875876400", name: "Mouse D030", connected: false, wired: false, active_slot: null, dpi: null, profiles: mk(4, 8) },
-  { key: "875876500", name: "Keychron M3 (cable)", connected: true, wired: true, active_slot: 0, dpi: 1600, profiles: [] },
+  { key: "875876463", name: "Mouse D06F via Keychron Ultra-Link 8K", connected: true, wired: false, active_slot: 1, dpi: 8000, profiles: mk(n), named: true },
+  { key: "875876400", name: "Mouse D030", connected: false, wired: false, active_slot: null, dpi: null, profiles: mk(4, 8), named: true },
+  { key: "875876500", name: "Keychron M3 (cable)", connected: true, wired: true, active_slot: 0, dpi: 1600, profiles: slots, named: false },
 ].slice(0, params.has("single") ? 1 : 3);
+const sources = {
+  searched: 32,
+  sources: [
+    { label: "Brave · Arbeit", path: "C:\\Users\\me\\AppData\\Local\\BraveSoftware\\Brave-Browser\\User Data\\Default\\Local Storage\\leveldb", devices: ["875876463", "875876400"] },
+    { label: "Vivaldi · Default", path: "D:\\Portable\\Vivaldi\\User Data\\Default\\Local Storage\\leveldb", devices: [] },
+  ],
+};
 
 let config = {
-  enabled: true, auto_update: false,
+  enabled: true, auto_update: false, browser_dirs: ["D:\\Portable\\Vivaldi\\User Data"],
   devices: {
     "875876463": {
       default_slot: 0,
@@ -41,7 +49,12 @@ mockIPC((cmd, args: any) => {
     case "get_config": return config;
     case "save_config": config = args.config; return null;
     case "get_status": return { foreground: "Cyberpunk2077.exe", applied: { "875876463": 1 }, error: null };
-    case "load_profiles": return { browser: "Brave (Default)", path: "" };
+    case "load_profiles": case "get_sources": return sources;
+    case "add_browser_dir":
+      if (/empty/i.test(args.path)) throw "No Keychron Launcher data in that folder.";
+      config.browser_dirs.push(args.path); return config;
+    case "remove_browser_dir": config.browser_dirs = config.browser_dirs.filter((d) => d !== args.path); return config;
+    case "plugin:dialog|open": return "E:\\empty-folder";
     case "get_devices": return devices;
     case "apply_slot": return null;
     case "running_apps": return [{ exe: "steam.exe", path: "C:\\steam.exe", title: "Steam" }];

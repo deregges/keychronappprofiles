@@ -31,11 +31,13 @@ pub struct Config {
     pub auto_update: bool,
     /// Per-mouse rules. Devices without an entry are never switched.
     pub devices: BTreeMap<String, DeviceConfig>,
+    /// Extra browser folders to read Launcher profiles from (custom/portable installs).
+    pub browser_dirs: Vec<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { enabled: true, auto_update: true, devices: BTreeMap::new() }
+        Self { enabled: true, auto_update: true, devices: BTreeMap::new(), browser_dirs: vec![] }
     }
 }
 

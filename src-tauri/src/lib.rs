@@ -1,4 +1,5 @@
 mod browser;
+mod browser_locate;
 mod config;
 mod hid;
 mod tray;
@@ -9,6 +10,7 @@ use browser::LauncherProfile;
 use config::Config;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -22,20 +24,43 @@ pub struct AppState {
     pub launcher: Mutex<BTreeMap<String, Vec<LauncherProfile>>>,
     /// Mice currently connected and identified over HID.
     pub devices: Mutex<Vec<hid::Device>>,
+    /// Where the Launcher data came from in the last search.
+    pub sources: Mutex<Sources>,
     /// Bumped whenever the config changes so the watcher re-applies.
     pub generation: AtomicU64,
 }
 
+/// Onboard slots shown when the Launcher's names for a mouse can't be found.
+const FALLBACK_SLOTS: u8 = 5;
+
 impl AppState {
-    /// Connected mice the Launcher has profiles for. Only these are ever switched.
+    /// Connected mice that identified themselves over the profile protocol. The Launcher's
+    /// data only supplies names; switching doesn't depend on finding it.
     pub fn switchable(&self) -> Vec<hid::Device> {
-        let launcher = self.launcher.lock().unwrap();
-        self.devices.lock().unwrap().iter().filter(|d| launcher.contains_key(&d.key())).cloned().collect()
+        self.devices.lock().unwrap().clone()
     }
 
     pub fn profile(&self, device: &str, slot: u8) -> Option<LauncherProfile> {
         self.launcher.lock().unwrap().get(device)?.iter().find(|p| p.index == slot).cloned()
     }
+
+    fn locations_path(&self) -> PathBuf {
+        self.config_path.with_file_name("launcher-locations.json")
+    }
+
+    /// Browser storage folders that had Launcher data before; read first next time.
+    fn remembered(&self) -> Vec<PathBuf> {
+        fs::read_to_string(self.locations_path())
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<PathBuf>>(&s).ok())
+            .unwrap_or_default()
+    }
+}
+
+fn placeholder_profiles() -> Vec<LauncherProfile> {
+    (0..FALLBACK_SLOTS)
+        .map(|i| LauncherProfile { name: format!("Slot {}", i + 1), index: i, color: String::new(), icon: String::new(), hidden: false })
+        .collect()
 }
 
 /// Over a receiver the HID product string names the receiver, not the mouse.
@@ -47,10 +72,10 @@ pub fn device_name(d: &hid::Device) -> String {
     }
 }
 
-#[derive(Serialize)]
-struct Source {
-    browser: String,
-    path: String,
+#[derive(Serialize, Clone, Default)]
+pub struct Sources {
+    sources: Vec<browser::SourceInfo>,
+    searched: usize,
 }
 
 #[derive(Serialize)]
@@ -61,8 +86,9 @@ struct DeviceView {
     wired: bool,
     active_slot: Option<u8>,
     dpi: Option<u16>,
-    /// Empty when the Launcher has never seen this device.
     profiles: Vec<LauncherProfile>,
+    /// False when the Launcher's names weren't found and slots are shown as "Slot N".
+    named: bool,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -70,10 +96,36 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-fn refresh_launcher(app: &AppHandle) -> anyhow::Result<Source> {
-    let src = browser::load()?;
-    *app.state::<AppState>().launcher.lock().unwrap() = src.devices;
-    Ok(Source { browser: src.browser, path: src.path })
+/// Reads Launcher data from browser storage and remembers where it was found.
+/// `full` searches the whole machine; otherwise only known locations are read.
+fn refresh_launcher(app: &AppHandle, full: bool) -> Sources {
+    let state = app.state::<AppState>();
+    let folders: Vec<PathBuf> = state.config.lock().unwrap().browser_dirs.iter().map(PathBuf::from).collect();
+    let remembered = state.remembered();
+    let data = browser::load(&folders, &remembered, full);
+    // Remember every location with data (the full search also re-learns moved ones).
+    let mut found: Vec<PathBuf> = data.sources.iter().map(|s| PathBuf::from(&s.path)).collect();
+    if !full {
+        for r in remembered {
+            if !found.contains(&r) {
+                found.push(r);
+            }
+        }
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&found) {
+        let _ = fs::write(state.locations_path(), json);
+    }
+    *state.launcher.lock().unwrap() = data.devices;
+    let sources = Sources { sources: data.sources, searched: data.searched };
+    *state.sources.lock().unwrap() = sources.clone();
+    // Names only: switching doesn't depend on this data, so the watcher needn't re-apply.
+    let _ = app.emit("launcher-changed", sources.clone());
+    sources
+}
+
+#[tauri::command]
+fn get_sources(state: tauri::State<AppState>) -> Sources {
+    state.sources.lock().unwrap().clone()
 }
 
 pub(crate) fn rediscover(app: &AppHandle) -> Vec<hid::Device> {
@@ -106,11 +158,43 @@ fn get_status(state: tauri::State<AppState>) -> watcher::Status {
 }
 
 #[tauri::command]
-fn load_profiles(app: AppHandle) -> CmdResult<Source> {
-    let src = refresh_launcher(&app).map_err(err)?;
-    app.state::<AppState>().generation.fetch_add(1, Ordering::Relaxed);
+async fn load_profiles(app: AppHandle) -> Sources {
+    let src = refresh_launcher(&app, true);
     tray::refresh(&app);
-    Ok(src)
+    src
+}
+
+/// Adds a browser folder picked by the user, if it holds Launcher data.
+#[tauri::command]
+async fn add_browser_dir(app: AppHandle, path: String) -> CmdResult<Config> {
+    if !browser::folder_has_data(std::path::Path::new(&path)) {
+        return Err("No Keychron Launcher data in that folder. Pick the browser's user data folder (the one with \"Local State\" in it), or a profile folder inside it.".into());
+    }
+    let state = app.state::<AppState>();
+    let cfg = {
+        let mut c = state.config.lock().unwrap();
+        if !c.browser_dirs.iter().any(|d| d.eq_ignore_ascii_case(&path)) {
+            c.browser_dirs.push(path);
+        }
+        c.clone()
+    };
+    cfg.save(&state.config_path).map_err(err)?;
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn remove_browser_dir(app: AppHandle, path: String) -> CmdResult<Config> {
+    let state = app.state::<AppState>();
+    let cfg = {
+        let mut c = state.config.lock().unwrap();
+        c.browser_dirs.retain(|d| d != &path);
+        c.clone()
+    };
+    cfg.save(&state.config_path).map_err(err)?;
+    // Forget it as a remembered location too, or it would keep being read.
+    let kept: Vec<PathBuf> = state.remembered().into_iter().filter(|p| !p.starts_with(&path)).collect();
+    let _ = fs::write(state.locations_path(), serde_json::to_string_pretty(&kept).unwrap_or_default());
+    Ok(cfg)
 }
 
 /// All mice the Launcher knows plus any connected ones, with live slot/DPI where reachable.
@@ -125,7 +209,9 @@ async fn get_devices(app: AppHandle) -> CmdResult<Vec<DeviceView>> {
         .map(|key| {
             let dev = connected.iter().find(|d| d.key() == key);
             let live = dev.and_then(|d| hid::state(d).ok());
+            let named = launcher.get(&key).is_some_and(|p| !p.is_empty());
             DeviceView {
+                named,
                 name: dev
                     .map(device_name)
                     .unwrap_or_else(|| format!("Mouse {:04X}", key.parse::<u32>().unwrap_or(0) & 0xFFFF)),
@@ -133,7 +219,7 @@ async fn get_devices(app: AppHandle) -> CmdResult<Vec<DeviceView>> {
                 wired: dev.is_some_and(|d| d.wired),
                 active_slot: live.as_ref().map(|s| s.active_slot),
                 dpi: live.map(|s| s.dpi),
-                profiles: launcher.get(&key).cloned().unwrap_or_default(),
+                profiles: launcher.get(&key).filter(|p| !p.is_empty()).cloned().unwrap_or_else(placeholder_profiles),
                 key,
             }
         })
@@ -147,7 +233,7 @@ fn apply_slot(app: AppHandle, state: tauri::State<AppState>, device: String, slo
         Some(d) => d,
         None => {
             rediscover(&app);
-            find().ok_or("That mouse isn't connected, or the Launcher has no profiles for it.")?
+            find().ok_or("That mouse isn't connected.")?
         }
     };
     hid::set_slot(&dev, slot).map_err(err)?;
@@ -207,20 +293,24 @@ pub fn run() {
                 status: Mutex::new(Default::default()),
                 launcher: Mutex::new(BTreeMap::new()),
                 devices: Mutex::new(vec![]),
+                sources: Mutex::new(Sources::default()),
                 generation: AtomicU64::new(0),
             });
             tray::build(app.handle())?;
             let handle = app.handle().clone();
             std::thread::spawn(move || {
-                match refresh_launcher(&handle) {
-                    Ok(src) => eprintln!(
-                        "[launcher] {} devices from {}",
-                        handle.state::<AppState>().launcher.lock().unwrap().len(),
-                        src.browser
-                    ),
-                    Err(e) => eprintln!("[launcher] {e:#}"),
+                // Known locations first so names show up immediately, then the full search.
+                for full in [false, true] {
+                    let t = std::time::Instant::now();
+                    let src = refresh_launcher(&handle, full);
+                    eprintln!(
+                        "[launcher] full={full}: searched {} browser profiles in {:?}; found in: {:?}",
+                        src.searched,
+                        t.elapsed(),
+                        src.sources.iter().map(|s| &s.label).collect::<Vec<_>>()
+                    );
+                    tray::refresh(&handle);
                 }
-                handle.state::<AppState>().generation.fetch_add(1, Ordering::Relaxed);
             });
             watcher::spawn(app.handle().clone());
             if !std::env::args().any(|a| a == "--minimized") {
@@ -240,6 +330,9 @@ pub fn run() {
             save_config,
             get_status,
             load_profiles,
+            get_sources,
+            add_browser_dir,
+            remove_browser_dir,
             get_devices,
             apply_slot,
             running_apps

@@ -8,13 +8,16 @@ import { open } from "@tauri-apps/plugin-dialog";
 
 type Rule = { exe: string; slot: number; path?: string | null };
 type DeviceConfig = { default_slot: number | null; rules: Rule[] };
-type Config = { enabled: boolean; auto_update: boolean; devices: Record<string, DeviceConfig> };
+type Config = { enabled: boolean; auto_update: boolean; devices: Record<string, DeviceConfig>; browser_dirs: string[] };
 type Status = { foreground: string | null; applied: Record<string, number>; error: string | null };
 type Profile = { name: string; index: number; color: string; icon: string; hidden: boolean };
-type Source = { browser: string; path: string };
+type SourceInfo = { label: string; path: string; devices: string[] };
+type Sources = { sources: SourceInfo[]; searched: number };
 type Device = {
   key: string; name: string; connected: boolean; wired: boolean;
   active_slot: number | null; dpi: number | null; profiles: Profile[];
+  /** False when the Launcher's names weren't found and slots show as "Slot N". */
+  named: boolean;
 };
 type AppInfo = { exe: string; path: string; title: string };
 
@@ -29,6 +32,7 @@ let status: Status = { foreground: null, applied: {}, error: null };
 let devices: Device[] = [];
 let selected: string | null = (() => { try { return localStorage.getItem(DEVICE_KEY); } catch { return null; } })();
 let devicesLoaded = false;
+let sources: Sources = { sources: [], searched: 0 };
 let pendingUpdate: Update | null = null;
 let pickerSlot = 0;
 /** "device/slot" of cards whose "+N more" chip was expanded. */
@@ -67,8 +71,63 @@ function render() {
   renderDevices();
   renderPill();
   renderStatus();
+  $("names-note").hidden = !device() || device()!.named;
   renderCards();
   renderDefault();
+  renderSources();
+}
+
+function renderSources() {
+  const btn = $("sources-btn");
+  const list = sources.sources;
+  btn.textContent = !list.length ? "not found" : list.length === 1 ? list[0].label : `${list[0].label} +${list.length - 1}`;
+  if ($<HTMLDialogElement>("browsers").open) renderBrowsersDialog();
+}
+
+function renderBrowsersDialog() {
+  const row = (main: string, sub: string, extra?: Node) =>
+    el("li", {}, el("div", { className: "grow" }, el("strong", {}, main), el("span", { className: "path muted small", title: sub }, sub)), extra ?? "");
+  const names = (keys: string[]) => keys.map((k) => devices.find((d) => d.key === k)?.name ?? `Mouse ${(Number(k) & 0xffff).toString(16).toUpperCase().padStart(4, "0")}`).join(", ");
+
+  $("sources-list").replaceChildren(
+    ...(sources.sources.length
+      ? sources.sources.map((s) => row(s.label, s.path, el("span", { className: "muted small" }, s.devices.length ? names(s.devices) : "older copy")))
+      : [el("li", { className: "empty-row" }, "No Keychron Launcher data found yet.")]),
+  );
+  $("searched").textContent = sources.searched ? `Looked at ${sources.searched} browser profiles.` : "";
+  $("folders-list").replaceChildren(
+    ...(config.browser_dirs.length
+      ? config.browser_dirs.map((f) => row(f.split(/[\\/]/).filter(Boolean).slice(-2).join("\\") || f, f,
+          el("button", { type: "button", className: "ghost small", onclick: () => removeFolder(f) }, "Remove")))
+      : [el("li", { className: "empty-row" }, "None. Add one if your browser keeps its data somewhere unusual.")]),
+  );
+}
+
+function openBrowsersDialog() {
+  $("folder-error").hidden = true;
+  renderBrowsersDialog();
+  $<HTMLDialogElement>("browsers").showModal();
+}
+
+async function addFolder() {
+  const picked = await open({ directory: true, multiple: false, title: "Choose the browser's user data or profile folder" });
+  if (typeof picked !== "string") return;
+  const errBox = $("folder-error");
+  errBox.hidden = true;
+  try {
+    config = await invoke<Config>("add_browser_dir", { path: picked });
+    config.devices ??= {};
+    await reload();
+  } catch (e) {
+    errBox.textContent = String(e);
+    errBox.hidden = false;
+  }
+}
+
+async function removeFolder(path: string) {
+  config = await invoke<Config>("remove_browser_dir", { path });
+  config.devices ??= {};
+  await reload();
 }
 
 /** Device switcher, only when the Launcher knows (or we see) more than one mouse. */
@@ -96,7 +155,6 @@ function renderPill() {
   if (!devicesLoaded) text = "Looking for mouse…";
   else if (!d) text = "No Keychron mouse found";
   else if (!d.connected) text = "Not connected";
-  else if (!d.profiles.length) text = "Connected · open the Keychron Launcher once to read its profiles";
   else {
     ok = true;
     const parts = ["Connected" + (d.wired ? " by cable" : "")];
@@ -154,7 +212,9 @@ function renderCards() {
       el("div", { className: "head" },
         el("span", { className: "dot" }),
         el("span", { className: "title" + (nameHit ? " hit" : ""), title: p.name }, p.name),
-        active ? el("span", { className: "badge" }, "active") : el("span", { className: "muted small" }, `Slot ${p.index + 1}`),
+        active
+          ? el("span", { className: "badge" }, "active")
+          : d?.named ? el("span", { className: "muted small" }, `Slot ${p.index + 1}`) : "",
         d?.connected
           ? el("button", { className: "ghost small", title: "Switch the mouse to this profile now", onclick: () => applyNow(p.index) }, "Apply")
           : "",
@@ -174,7 +234,7 @@ function renderCards() {
     empty.textContent = `No profiles or apps match "${filterBox.value.trim()}"`;
   } else if (devicesLoaded && !visible.length) {
     empty.textContent = d
-      ? "The Keychron Launcher has no profiles stored for this mouse yet. Open it once with the mouse connected, then select Reload."
+      ? "All of this mouse's profiles are hidden in the Keychron Launcher."
       : "Connect your Keychron mouse, then select Reload.";
   }
   empty.hidden = !((q && shown === 0) || (devicesLoaded && !visible.length));
@@ -220,17 +280,14 @@ async function loadDevices() {
   }
 }
 
-async function loadProfiles() {
-  const errBox = $("profiles-error");
+/** Full search of all browsers (a second or two; runs in the backend). */
+async function searchBrowsers() {
+  const btn = $<HTMLButtonElement>("search-again");
+  btn.textContent = "Searching…";
   try {
-    const src = await invoke<Source>("load_profiles");
-    $("source").textContent = src.browser;
-    $("source").title = src.path;
-    errBox.hidden = true;
-  } catch (e) {
-    errBox.textContent = String(e);
-    errBox.hidden = false;
-    $("source").textContent = "not found";
+    sources = await invoke<Sources>("load_profiles");
+  } finally {
+    btn.textContent = "Search again";
   }
 }
 
@@ -301,7 +358,7 @@ async function checkUpdate(silent: boolean) {
 }
 
 async function reload() {
-  await loadProfiles();
+  await searchBrowsers();
   await loadDevices();
   render();
 }
@@ -309,12 +366,17 @@ async function reload() {
 async function init() {
   config = await invoke<Config>("get_config");
   config.devices ??= {};
+  config.browser_dirs ??= [];
   $("version").textContent = await getVersion();
   $<HTMLInputElement>("autostart").checked = await isEnabled().catch(() => false);
   status = await invoke<Status>("get_status");
+  // The backend searches at startup; use its latest result instead of searching again.
+  sources = await invoke<Sources>("get_sources");
 
   render();
-  await reload();
+  await loadDevices();
+  render();
+  await listen<Sources>("launcher-changed", async (e) => { sources = e.payload; await loadDevices(); render(); });
 
   await listen<Status>("status", (e) => {
     status = e.payload;
@@ -322,7 +384,7 @@ async function init() {
     for (const d of devices) if (d.key in status.applied) d.active_slot = status.applied[d.key];
     render();
   });
-  await listen<Config>("config-changed", (e) => { config = e.payload; config.devices ??= {}; render(); });
+  await listen<Config>("config-changed", (e) => { config = e.payload; config.devices ??= {}; config.browser_dirs ??= []; render(); });
 
   $<HTMLInputElement>("enabled").onchange = (e) => { config.enabled = (e.target as HTMLInputElement).checked; save(); };
   $<HTMLInputElement>("auto-update").onchange = (e) => { config.auto_update = (e.target as HTMLInputElement).checked; save(); };
@@ -351,6 +413,10 @@ async function init() {
     }
   });
   $("reload").onclick = reload;
+  $("sources-btn").onclick = openBrowsersDialog;
+  $("names-note-btn").onclick = openBrowsersDialog;
+  $("add-folder").onclick = addFolder;
+  $("search-again").onclick = reload;
   $("check-update").onclick = () => checkUpdate(false);
   $("install-update").onclick = async () => {
     if (!pendingUpdate) return;
