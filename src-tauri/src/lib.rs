@@ -38,6 +38,17 @@ impl AppState {
         self.devices.lock().unwrap().clone()
     }
 
+    /// How many profiles the mouse should treat as enabled, as the Launcher sends it with
+    /// every switch: up to the last profile not hidden. Without Launcher data, all slots.
+    pub fn enabled_count(&self, device: &str) -> u8 {
+        self.launcher
+            .lock()
+            .unwrap()
+            .get(device)
+            .and_then(|ps| ps.iter().filter(|p| !p.hidden).map(|p| p.index + 1).max())
+            .unwrap_or(hid::ASSUMED_SLOTS)
+    }
+
     pub fn profile(&self, device: &str, slot: u8) -> Option<LauncherProfile> {
         self.launcher.lock().unwrap().get(device)?.iter().find(|p| p.index == slot).cloned()
     }
@@ -107,10 +118,18 @@ fn refresh_launcher(app: &AppHandle, full: bool) -> Sources {
     if let Ok(json) = serde_json::to_string_pretty(&found) {
         let _ = fs::write(state.locations_path(), json);
     }
-    *state.launcher.lock().unwrap() = data.devices;
+    let changed = {
+        let mut cur = state.launcher.lock().unwrap();
+        let changed = *cur != data.devices;
+        *cur = data.devices;
+        changed
+    };
     let sources = Sources { sources: data.sources, searched: data.searched };
     *state.sources.lock().unwrap() = sources.clone();
-    // Names only: switching doesn't depend on this data, so the watcher needn't re-apply.
+    // Hidden profiles change how many slots the mouse accepts, so re-apply when this changed.
+    if changed {
+        state.generation.fetch_add(1, Ordering::Relaxed);
+    }
     let _ = app.emit("launcher-changed", sources.clone());
     sources
 }
@@ -246,7 +265,7 @@ fn apply_slot(app: AppHandle, state: tauri::State<AppState>, device: String, slo
             find().ok_or("That mouse isn't connected.")?
         }
     };
-    hid::set_slot(&dev, slot).map_err(err)?;
+    hid::set_slot(&dev, slot, state.enabled_count(&device)).map_err(err)?;
     let status = {
         let mut s = state.status.lock().unwrap();
         s.applied.insert(device, slot);

@@ -3,7 +3,8 @@
 //! Protocol captured from launcher.keychron.com (vendor usage page 0xFFC1):
 //!   short channel: output report 0xB5 (20 bytes) -> input report 0xB6
 //!   long  channel: output report 0xB3 (63 bytes) -> input report 0xB4
-//!   switch slot : B5  0e <slot> 03
+//!   switch slot : B5  0e <slot> <enabled>   enabled = profiles visible in the Launcher;
+//!                 the mouse ignores a switch to a slot >= enabled
 //!   read active : B3  06 00   -> B4  06 <slot> 00 00 00 <dpi LE16 ×5> .. .. .. .. <battery %> ... [43]=<rate code>
 //!   set polling : B5  41 00 00 <rate code> 01 02 03 04 05 01   (seen in Launcher traffic; not sent here)
 //!   device info : B5  02 01   -> B6  02 04 00 <vid LE16> <pid LE16> ...
@@ -216,11 +217,31 @@ pub fn state(d: &Device) -> Result<SlotState> {
     })
 }
 
-pub fn set_slot(d: &Device, slot: u8) -> Result<()> {
+/// Switches to `slot` (0-based) and reads it back.
+///
+/// `enabled` is how many profiles are in use, as the Launcher counts them (up to the last
+/// one not hidden). The mouse silently stays put when `slot >= enabled`, so a wrong count
+/// would make switches fail without any error; reading back turns that into one.
+pub fn set_slot(d: &Device, slot: u8, enabled: u8) -> Result<SlotState> {
+    if slot >= enabled {
+        bail!("slot {} is beyond the {enabled} profile(s) enabled in the Keychron Launcher", slot + 1);
+    }
     with_api(|api| {
         let dev = open(api, d)?;
-        send(&dev, SHORT, &[0x0E, slot, 0x03])
-    })
+        send(&dev, SHORT, &[0x0E, slot, enabled])
+    })?;
+    // The switch shows up in the very next read; allow a little longer for a busy mouse.
+    let deadline = Instant::now() + Duration::from_millis(600);
+    loop {
+        let s = state(d)?;
+        if s.active_slot == slot {
+            return Ok(s);
+        }
+        if Instant::now() >= deadline {
+            bail!("the mouse stayed on slot {} instead of switching to slot {}", s.active_slot + 1, slot + 1);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[cfg(test)]

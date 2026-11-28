@@ -12,7 +12,8 @@ kap: switch Keychron mouse profiles
 Usage:
   kap devices                     List connected Keychron mice
   kap profiles [-d DEVICE]        List a mouse's profile slots
-  kap switch SLOT [-d DEVICE]     Switch a mouse to profile slot SLOT (1-based)
+  kap switch SLOT [-d DEVICE] [-n N]
+                                  Switch a mouse to profile slot SLOT (1-based)
 
 DEVICE is only needed with more than one mouse. It can be the number from
 `kap devices`, the mouse's product ID (D06F), VID:PID (3434:D06F), or its key
@@ -20,6 +21,9 @@ DEVICE is only needed with more than one mouse. It can be the number from
 
 Options:
   -d, --device DEVICE   Mouse to use
+  -n, --enabled N       Profiles in use, as in the Keychron Launcher (up to the last
+                        one not hidden; default 5). Sent with every switch; the mouse
+                        refuses slots beyond it.
   -h, --help            Show this help
   -V, --version         Show the version";
 
@@ -54,6 +58,7 @@ fn usage(msg: impl Into<String>) -> anyhow::Error {
 fn run(args: &[String]) -> Result<()> {
     let mut positional = vec![];
     let mut device: Option<String> = None;
+    let mut enabled: Option<String> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -67,6 +72,8 @@ fn run(args: &[String]) -> Result<()> {
             }
             "-d" | "--device" => device = Some(it.next().ok_or_else(|| usage("--device needs a value"))?.clone()),
             s if s.starts_with("--device=") => device = Some(s["--device=".len()..].to_string()),
+            "-n" | "--enabled" => enabled = Some(it.next().ok_or_else(|| usage("--enabled needs a value"))?.clone()),
+            s if s.starts_with("--enabled=") => enabled = Some(s["--enabled=".len()..].to_string()),
             s if s.starts_with('-') => return Err(usage(format!("unknown option {s}"))),
             _ => positional.push(a.as_str()),
         }
@@ -75,7 +82,7 @@ fn run(args: &[String]) -> Result<()> {
     match positional.as_slice() {
         ["devices" | "list"] => devices(),
         ["profiles"] => profiles(device.as_deref()),
-        ["switch", slot] => switch(slot, device.as_deref()),
+        ["switch", slot] => switch(slot, device.as_deref(), enabled.as_deref()),
         ["switch"] => Err(usage("switch needs a SLOT")),
         [] => {
             println!("{USAGE}");
@@ -153,21 +160,25 @@ fn profiles(sel: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn switch(slot: &str, sel: Option<&str>) -> Result<()> {
-    let n: u8 = slot.parse().map_err(|_| usage(format!("SLOT must be a number from 1 to {}", hid::ASSUMED_SLOTS)))?;
-    if !(1..=hid::ASSUMED_SLOTS).contains(&n) {
-        return Err(usage(format!("SLOT must be a number from 1 to {}", hid::ASSUMED_SLOTS)));
+fn switch(slot: &str, sel: Option<&str>, enabled: Option<&str>) -> Result<()> {
+    let max = hid::ASSUMED_SLOTS;
+    let n: u8 = slot.parse().map_err(|_| usage(format!("SLOT must be a number from 1 to {max}")))?;
+    if !(1..=max).contains(&n) {
+        return Err(usage(format!("SLOT must be a number from 1 to {max}")));
+    }
+    let enabled: u8 = match enabled {
+        None => max,
+        Some(v) => v
+            .parse()
+            .ok()
+            .filter(|e| (1..=max).contains(e))
+            .ok_or_else(|| usage(format!("--enabled must be a number from 1 to {max}")))?,
+    };
+    if n > enabled {
+        return Err(usage(format!("slot {n} is beyond --enabled {enabled}")));
     }
     let d = pick(discover()?, sel)?;
-    hid::set_slot(&d, n - 1).context("couldn't send the switch command")?;
-    // Read back so the user knows it took effect.
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    match hid::state(&d) {
-        Ok(s) if s.active_slot == n - 1 => {
-            println!("{:04X}:{:04X} now on slot {n} ({} DPI, {})", hid::VID, d.pid(), s.dpi, hid::polling_label(&s))
-        }
-        Ok(s) => bail!("sent the switch, but the mouse reports slot {}", s.active_slot + 1),
-        Err(e) => println!("switch sent; couldn't confirm ({e})"),
-    }
+    let s = hid::set_slot(&d, n - 1, enabled)?;
+    println!("{:04X}:{:04X} now on slot {n} ({} DPI, {})", hid::VID, d.pid(), s.dpi, hid::polling_label(&s));
     Ok(())
 }

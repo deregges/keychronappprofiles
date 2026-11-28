@@ -11,6 +11,8 @@ use tauri::{AppHandle, Emitter, Manager};
 const POLL: Duration = Duration::from_millis(400);
 const HOTPLUG_CHECK: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_secs(3);
+/// Attempts per foreground change; a refused switch (e.g. hidden slot) won't succeed on its own.
+const MAX_RETRIES: u32 = 3;
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Status {
@@ -30,6 +32,7 @@ pub fn spawn(app: AppHandle) {
         let mut last_gen = u64::MAX;
         let mut last_sent: HashMap<String, u8> = HashMap::new();
         let mut retry_at: Option<Instant> = None;
+        let mut retries = 0u32;
         let mut paths = vec![];
         let mut next_hotplug = Instant::now();
 
@@ -74,6 +77,9 @@ pub fn spawn(app: AppHandle) {
             if gen != last_gen || devices_changed {
                 last_sent.clear();
             }
+            if !retry_due {
+                retries = 0; // a new foreground app or config change gets fresh attempts
+            }
             last_exe = fg.exe.clone();
             last_gen = gen;
             retry_at = None;
@@ -89,19 +95,21 @@ pub fn spawn(app: AppHandle) {
                     continue;
                 }
                 eprintln!("[watcher] {} -> {} slot {target}", fg.exe, dev.name());
-                match hid::set_slot(&dev, target) {
-                    Ok(()) => {
+                match hid::set_slot(&dev, target, state.enabled_count(&key)) {
+                    Ok(_) => {
                         last_sent.insert(key.clone(), target);
                         status.applied.insert(key, target);
                     }
                     Err(e) => {
                         eprintln!("[watcher] switching {} failed: {e:#}", dev.name());
                         status.error = Some(format!("{}: {e}", dev.name()));
+                        status.applied.remove(&key); // don't claim a slot the mouse didn't take
                         failed = true;
                     }
                 }
             }
-            if failed {
+            if failed && retries < MAX_RETRIES {
+                retries += 1;
                 retry_at = Some(Instant::now() + RETRY);
                 paths.clear(); // re-identify on the next hot-plug check
             }

@@ -15,7 +15,7 @@ const ORIGIN: &str = "https://launcher.keychron.com";
 /// Cheap check before copying a database: the origin appears in its key prefix.
 const MARKER: &[u8] = b"launcher.keychron";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LauncherProfile {
     pub name: String,
     pub index: u8,

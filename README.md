@@ -21,10 +21,14 @@ Captured from `launcher.keychron.com` (WebHID). Vendor interface on usage page `
 
 | Purpose            | Out report | Payload          | Reply                                   |
 |--------------------|-----------:|------------------|-----------------------------------------|
-| Switch profile     | `0xB5`     | `0e <slot> 03`   | (`0xB6 e4 00 0e` ack)                   |
+| Switch profile     | `0xB5`     | `0e <slot> <enabled>` | (`0xB6 e4 00 0e` ack)              |
 | Read active profile| `0xB3`     | `06 00`          | `0xB4 06 <slot> 00 00 00 <dpi LE16 ×5> …`, battery % at byte 19, polling-rate code at byte 43 |
 | Set polling rate   | `0xB5`     | `41 00 00 <code> 01 02 03 04 05 01` | (Launcher only; not sent by this app) |
 | Device info        | `0xB5`     | `02 01`          | `0xB6 02 04 00 <vid LE16> <pid LE16> …` |
+
+`<enabled>` is how many profiles are in use as the Launcher counts them (up to the last one
+not hidden). The mouse silently ignores a switch to a slot at or beyond it, so the app sends
+the Launcher's count (5 when it can't find the Launcher data) and reads every switch back.
 
 Polling-rate codes are per profile: `00` 125 Hz, `01` 500 Hz, `02` 1000 Hz, `03` 2000 Hz,
 `04` 4000 Hz, `05` 8000 Hz (all confirmed; there is no 250 Hz code). Other codes are shown raw. The battery
@@ -66,8 +70,11 @@ directly and doesn't use the browser data or the app's rules, so profiles are nu
 ```powershell
 kap devices                    # connected mice: active slot, DPI, polling rate, battery, link
 kap profiles [-d DEVICE]       # slots of one mouse, active one marked
-kap switch 2 [-d DEVICE]       # switch to slot 2 and read it back
+kap switch 2 [-d DEVICE] [-n N]  # switch to slot 2 and read it back
 ```
+
+`-n` is the number of profiles in use in the Launcher (up to the last one not hidden, default
+5); the mouse refuses slots beyond it.
 
 `-d` is only needed with more than one mouse: the number from `kap devices`, the product ID
 (`D06F`), `3434:D06F`, or the key (`875876463`). Exit codes: 0 success, 1 failure, 2 usage error.
