@@ -89,10 +89,11 @@ pub struct SlotState {
 const BATTERY_AT: usize = 19;
 const POLLING_AT: usize = 43;
 
-/// Polling-rate codes. 500, 1000 and 8000 Hz were captured from the Launcher;
-/// 2000 and 4000 Hz are inferred from the doubling between them.
+/// Polling-rate codes. 125, 500, 1000 and 8000 Hz are confirmed against the Launcher
+/// (there is no 250 Hz code); 2000 and 4000 Hz are inferred as the codes in between.
 pub fn polling_hz(code: u8) -> Option<u32> {
     match code {
+        0x00 => Some(125),
         0x01 => Some(500),
         0x02 => Some(1000),
         0x03 => Some(2000),
