@@ -2,7 +2,9 @@
 // Open http://localhost:1420/dev/preview.html?n=20 while `npm run dev` runs.
 //   n       profile count for the first mouse (default 20)
 //   single  only one mouse
+//   dialog  open a dialog after loading: "picker" (attach app to gta5) or "browsers"
 import { mockIPC } from "@tauri-apps/api/mocks";
+import pkg from "../package.json";
 
 const params = new URLSearchParams(location.search);
 const n = Number(params.get("n") ?? 20);
@@ -28,7 +30,7 @@ const devices = [
 const sources = {
   searched: 32,
   sources: [
-    { label: "Brave · Arbeit", path: "C:\\Users\\me\\AppData\\Local\\BraveSoftware\\Brave-Browser\\User Data\\Default\\Local Storage\\leveldb", devices: ["875876463", "875876400"] },
+    { label: "Brave · Default", path: "C:\\Users\\me\\AppData\\Local\\BraveSoftware\\Brave-Browser\\User Data\\Default\\Local Storage\\leveldb", devices: ["875876463", "875876400"] },
     { label: "Vivaldi · Default", path: "D:\\Portable\\Vivaldi\\User Data\\Default\\Local Storage\\leveldb", devices: [] },
   ],
 };
@@ -58,8 +60,15 @@ mockIPC((cmd, args: any) => {
     case "get_devices": return devices;
     case "apply_slot": return null;
     case "get_device_state": return { active_slot: 2, dpi: 4800, polling: "500 Hz", battery: 66 };
-    case "running_apps": return [{ exe: "steam.exe", path: "C:\\steam.exe", title: "Steam" }];
-    case "plugin:app|version": return "0.1.0";
+    case "running_apps": return [
+      { exe: "brave.exe", path: "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe", title: "Keychron Launcher" },
+      { exe: "Code.exe", path: "C:\\Users\\me\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe", title: "main.ts - keychronappprofiles" },
+      { exe: "Discord.exe", path: "C:\\Users\\me\\AppData\\Local\\Discord\\Discord.exe", title: "Discord" },
+      { exe: "GTA5_Enhanced.exe", path: "D:\\Games\\GTA V\\GTA5_Enhanced.exe", title: "Grand Theft Auto V" },
+      { exe: "RDR2.exe", path: "D:\\Games\\Red Dead Redemption 2\\RDR2.exe", title: "Red Dead Redemption 2" },
+      { exe: "steam.exe", path: "C:\\Program Files (x86)\\Steam\\steam.exe", title: "Steam" },
+    ];
+    case "plugin:app|version": return pkg.version;
     case "plugin:autostart|is_enabled": return true;
     case "plugin:event|listen": return 1;
     default: return null;
@@ -73,3 +82,15 @@ document.head.append(...page.head.querySelectorAll("link[rel=stylesheet]"));
 document.body.replaceChildren(...page.body.childNodes);
 
 await import("../src/main.ts");
+
+// For screenshots: open a dialog once the UI has rendered.
+const dialog = params.get("dialog");
+if (dialog) {
+  setTimeout(() => {
+    if (dialog === "picker") (document.querySelectorAll<HTMLButtonElement>(".profile .add")[4])?.click();
+    if (dialog === "browsers") {
+      document.getElementById("sources-btn")?.click();
+      (document.activeElement as HTMLElement | null)?.blur(); // no focus ring in screenshots
+    }
+  }, 400);
+}
