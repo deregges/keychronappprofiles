@@ -121,13 +121,16 @@ fn link(d: &Device) -> String {
 
 fn devices() -> Result<()> {
     let found = discover()?;
-    println!("{:>2}  {:<10} {:<10} {:<7} {:>6}  LINK", "#", "DEVICE", "KEY", "ACTIVE", "DPI");
+    println!("{:>2}  {:<10} {:<10} {:<7} {:>6}  {:<8} LINK", "#", "DEVICE", "KEY", "ACTIVE", "DPI", "POLL");
     for (i, d) in found.iter().enumerate() {
-        let (active, dpi) = match hid::state(d) {
-            Ok(s) => (format!("slot {}", s.active_slot + 1), s.dpi.to_string()),
-            Err(_) => ("?".into(), "?".into()),
+        let (active, dpi, poll) = match hid::state(d) {
+            Ok(s) => (format!("slot {}", s.active_slot + 1), s.dpi.to_string(), hid::polling_label(&s)),
+            Err(_) => ("?".into(), "?".into(), "?".into()),
         };
-        println!("{:>2}  {:04X}:{:04X}  {:<10} {:<7} {:>6}  {}", i + 1, hid::VID, d.pid(), d.key(), active, dpi, link(d));
+        println!(
+            "{:>2}  {:04X}:{:04X}  {:<10} {:<7} {:>6}  {:<8} {}",
+            i + 1, hid::VID, d.pid(), d.key(), active, dpi, poll, link(d)
+        );
     }
     Ok(())
 }
@@ -138,7 +141,7 @@ fn profiles(sel: Option<&str>) -> Result<()> {
     println!("{:04X}:{:04X} via {}", hid::VID, d.pid(), link(&d));
     for slot in 0..hid::ASSUMED_SLOTS {
         if slot == state.active_slot {
-            println!("* slot {}  active, {} DPI", slot + 1, state.dpi);
+            println!("* slot {}  active, {} DPI, {}", slot + 1, state.dpi, hid::polling_label(&state));
         } else {
             println!("  slot {}", slot + 1);
         }
@@ -156,7 +159,9 @@ fn switch(slot: &str, sel: Option<&str>) -> Result<()> {
     // Read back so the user knows it took effect.
     std::thread::sleep(std::time::Duration::from_millis(50));
     match hid::state(&d) {
-        Ok(s) if s.active_slot == n - 1 => println!("{:04X}:{:04X} now on slot {n} ({} DPI)", hid::VID, d.pid(), s.dpi),
+        Ok(s) if s.active_slot == n - 1 => {
+            println!("{:04X}:{:04X} now on slot {n} ({} DPI, {})", hid::VID, d.pid(), s.dpi, hid::polling_label(&s))
+        }
         Ok(s) => bail!("sent the switch, but the mouse reports slot {}", s.active_slot + 1),
         Err(e) => println!("switch sent; couldn't confirm ({e})"),
     }

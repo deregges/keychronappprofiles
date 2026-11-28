@@ -75,6 +75,8 @@ struct DeviceView {
     wired: bool,
     active_slot: Option<u8>,
     dpi: Option<u16>,
+    /// e.g. "8000 Hz"; the raw code if the rate isn't known.
+    polling: Option<String>,
     profiles: Vec<LauncherProfile>,
     /// False when the Launcher's names weren't found and slots are shown as "Slot N".
     named: bool,
@@ -207,12 +209,28 @@ async fn get_devices(app: AppHandle) -> CmdResult<Vec<DeviceView>> {
                 connected: dev.is_some(),
                 wired: dev.is_some_and(|d| d.wired),
                 active_slot: live.as_ref().map(|s| s.active_slot),
-                dpi: live.map(|s| s.dpi),
+                dpi: live.as_ref().map(|s| s.dpi),
+                polling: live.as_ref().map(hid::polling_label),
                 profiles: launcher.get(&key).filter(|p| !p.is_empty()).cloned().unwrap_or_else(placeholder_profiles),
                 key,
             }
         })
         .collect())
+}
+
+#[derive(Serialize)]
+struct LiveState {
+    active_slot: u8,
+    dpi: u16,
+    polling: String,
+}
+
+/// Re-reads one connected mouse (after a switch, its DPI and polling rate change too).
+#[tauri::command]
+async fn get_device_state(state: tauri::State<'_, AppState>, device: String) -> CmdResult<LiveState> {
+    let dev = state.switchable().into_iter().find(|d| d.key() == device).ok_or("That mouse isn't connected.")?;
+    let s = hid::state(&dev).map_err(err)?;
+    Ok(LiveState { active_slot: s.active_slot, dpi: s.dpi, polling: hid::polling_label(&s) })
 }
 
 #[tauri::command]
@@ -323,6 +341,7 @@ pub fn run() {
             add_browser_dir,
             remove_browser_dir,
             get_devices,
+            get_device_state,
             apply_slot,
             running_apps
         ])

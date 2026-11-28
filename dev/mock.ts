@@ -21,9 +21,9 @@ const mk = (count: number, offset = 0) => Array.from({ length: count }, (_, i) =
 
 const slots = Array.from({ length: 5 }, (_, i) => ({ name: `Slot ${i + 1}`, index: i, color: "", icon: "", hidden: false }));
 const devices = [
-  { key: "875876463", name: "Mouse D06F via Keychron Ultra-Link 8K", connected: true, wired: false, active_slot: 1, dpi: 8000, profiles: mk(n), named: true },
-  { key: "875876400", name: "Mouse D030", connected: false, wired: false, active_slot: null, dpi: null, profiles: mk(4, 8), named: true },
-  { key: "875876500", name: "Keychron M3 (cable)", connected: true, wired: true, active_slot: 0, dpi: 1600, profiles: slots, named: false },
+  { key: "875876463", name: "Mouse D06F via Keychron Ultra-Link 8K", connected: true, wired: false, active_slot: 1, dpi: 8000, polling: "8000 Hz", profiles: mk(n), named: true },
+  { key: "875876400", name: "Mouse D030", connected: false, wired: false, active_slot: null, dpi: null, polling: null, profiles: mk(4, 8), named: true },
+  { key: "875876500", name: "Keychron M3 (cable)", connected: true, wired: true, active_slot: 0, dpi: 1600, polling: "1000 Hz", profiles: slots, named: false },
 ].slice(0, params.has("single") ? 1 : 3);
 const sources = {
   searched: 32,
@@ -57,6 +57,7 @@ mockIPC((cmd, args: any) => {
     case "plugin:dialog|open": return "E:\\empty-folder";
     case "get_devices": return devices;
     case "apply_slot": return null;
+    case "get_device_state": return { active_slot: 2, dpi: 4800, polling: "500 Hz" };
     case "running_apps": return [{ exe: "steam.exe", path: "C:\\steam.exe", title: "Steam" }];
     case "plugin:app|version": return "0.1.0";
     case "plugin:autostart|is_enabled": return true;

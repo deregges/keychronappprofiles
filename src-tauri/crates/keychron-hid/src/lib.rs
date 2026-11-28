@@ -4,7 +4,8 @@
 //!   short channel: output report 0xB5 (20 bytes) -> input report 0xB6
 //!   long  channel: output report 0xB3 (63 bytes) -> input report 0xB4
 //!   switch slot : B5  0e <slot> 03
-//!   read active : B3  06 00   -> B4  06 <slot> 00 00 00 <dpi LE16> ...
+//!   read active : B3  06 00   -> B4  06 <slot> 00 00 00 <dpi LE16 ×5> ... [43]=<rate code>
+//!   set polling : B5  41 00 00 <rate code> 01 02 03 04 05 01   (seen in Launcher traffic; not sent here)
 //!   device info : B5  02 01   -> B6  02 04 00 <vid LE16> <pid LE16> ...
 //!
 //! Every matching interface is asked for its device info first. Commands only
@@ -76,6 +77,34 @@ impl Device {
 pub struct SlotState {
     pub active_slot: u8,
     pub dpi: u16,
+    /// Raw polling-rate code of the active profile.
+    pub polling_code: u8,
+    /// Polling rate in Hz, when the code is known.
+    pub polling_hz: Option<u32>,
+}
+
+/// Position of the polling-rate code in the profile reply (counting from the command byte).
+const POLLING_AT: usize = 43;
+
+/// Polling-rate codes. 500, 1000 and 8000 Hz were captured from the Launcher;
+/// 2000 and 4000 Hz are inferred from the doubling between them.
+pub fn polling_hz(code: u8) -> Option<u32> {
+    match code {
+        0x01 => Some(500),
+        0x02 => Some(1000),
+        0x03 => Some(2000),
+        0x04 => Some(4000),
+        0x05 => Some(8000),
+        _ => None,
+    }
+}
+
+/// "8000 Hz", or the raw code when it isn't known yet.
+pub fn polling_label(s: &SlotState) -> String {
+    match s.polling_hz {
+        Some(hz) => format!("{hz} Hz"),
+        None => format!("rate code {:#04x}", s.polling_code),
+    }
 }
 
 fn send(dev: &HidDevice, (report, len): (u8, usize), payload: &[u8]) -> Result<()> {
@@ -169,10 +198,16 @@ pub fn state(d: &Device) -> Result<SlotState> {
         let dev = open(api, d)?;
         send(&dev, LONG, &[0x06, 0x00])?;
         let r = read_reply(&dev, 0xB4, 0x06, Duration::from_millis(800))?;
-        if r.len() < 7 {
+        if r.len() <= POLLING_AT {
             bail!("short profile reply");
         }
-        Ok(SlotState { active_slot: r[1], dpi: u16::from_le_bytes([r[5], r[6]]) })
+        let polling_code = r[POLLING_AT];
+        Ok(SlotState {
+            active_slot: r[1],
+            dpi: u16::from_le_bytes([r[5], r[6]]),
+            polling_code,
+            polling_hz: polling_hz(polling_code),
+        })
     })
 }
 

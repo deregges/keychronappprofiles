@@ -15,7 +15,7 @@ type SourceInfo = { label: string; path: string; devices: string[] };
 type Sources = { sources: SourceInfo[]; searched: number };
 type Device = {
   key: string; name: string; connected: boolean; wired: boolean;
-  active_slot: number | null; dpi: number | null; profiles: Profile[];
+  active_slot: number | null; dpi: number | null; polling: string | null; profiles: Profile[];
   /** False when the Launcher's names weren't found and slots show as "Slot N". */
   named: boolean;
 };
@@ -160,6 +160,7 @@ function renderPill() {
     const parts = ["Connected" + (d.wired ? " by cable" : "")];
     if (d.active_slot != null) parts.push(profileName(d.active_slot));
     if (d.dpi != null) parts.push(`${d.dpi} DPI`);
+    if (d.polling) parts.push(d.polling);
     text = parts.join(" · ");
   }
   pill.textContent = text;
@@ -291,15 +292,24 @@ async function searchBrowsers() {
   }
 }
 
+/** Re-reads a mouse's active slot, DPI and polling rate (they change with the profile). */
+async function refreshLive(key: string) {
+  const d = devices.find((x) => x.key === key);
+  if (!d?.connected) return;
+  try {
+    const s = await invoke<{ active_slot: number; dpi: number; polling: string }>("get_device_state", { device: key });
+    Object.assign(d, s);
+  } catch { /* keep what we have; the next reload corrects it */ }
+}
+
 async function applyNow(slot: number) {
   if (!selected) return;
   try {
     await invoke("apply_slot", { device: selected, slot });
-    const d = device();
-    if (d) d.active_slot = slot;
   } catch (e) {
     alert(String(e));
   }
+  await refreshLive(selected);
   render();
 }
 
@@ -378,11 +388,17 @@ async function init() {
   render();
   await listen<Sources>("launcher-changed", async (e) => { sources = e.payload; await loadDevices(); render(); });
 
-  await listen<Status>("status", (e) => {
+  await listen<Status>("status", async (e) => {
+    const before = status.applied;
     status = e.payload;
-    // The watcher just switched these; reflect it without querying the mice again.
-    for (const d of devices) if (d.key in status.applied) d.active_slot = status.applied[d.key];
+    // Mice the watcher just switched: show the new slot at once, then read DPI and polling rate.
+    const switched = devices.filter((d) => d.key in status.applied && status.applied[d.key] !== before[d.key]);
+    for (const d of switched) d.active_slot = status.applied[d.key];
     render();
+    if (switched.length) {
+      await Promise.all(switched.map((d) => refreshLive(d.key)));
+      render();
+    }
   });
   await listen<Config>("config-changed", (e) => { config = e.payload; config.devices ??= {}; config.browser_dirs ??= []; render(); });
 

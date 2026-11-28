@@ -22,9 +22,12 @@ Captured from `launcher.keychron.com` (WebHID). Vendor interface on usage page `
 | Purpose            | Out report | Payload          | Reply                                   |
 |--------------------|-----------:|------------------|-----------------------------------------|
 | Switch profile     | `0xB5`     | `0e <slot> 03`   | (`0xB6 e4 00 0e` ack)                   |
-| Read active profile| `0xB3`     | `06 00`          | `0xB4 06 <slot> 00 00 00 <dpi LE16> …`  |
+| Read active profile| `0xB3`     | `06 00`          | `0xB4 06 <slot> 00 00 00 <dpi LE16 ×5> …`, polling-rate code at byte 43 |
+| Set polling rate   | `0xB5`     | `41 00 00 <code> 01 02 03 04 05 01` | (Launcher only; not sent by this app) |
 | Device info        | `0xB5`     | `02 01`          | `0xB6 02 04 00 <vid LE16> <pid LE16> …` |
 
+Polling-rate codes are per profile: `01` 500 Hz, `02` 1000 Hz, `05` 8000 Hz (captured);
+`03` 2000 Hz and `04` 4000 Hz are inferred, other codes are shown raw.
 Short reports (`0xB5`) are 20 bytes, long reports (`0xB3`) 63 bytes. Tested via the
 `3434:D028` receiver with a mouse reporting as `3434:D06F`.
 
