@@ -15,7 +15,7 @@ type SourceInfo = { label: string; path: string; devices: string[] };
 type Sources = { sources: SourceInfo[]; searched: number };
 type Device = {
   key: string; name: string; connected: boolean; wired: boolean;
-  active_slot: number | null; dpi: number | null; polling: string | null; profiles: Profile[];
+  active_slot: number | null; dpi: number | null; polling: string | null; battery: number | null; profiles: Profile[];
   /** False when the Launcher's names weren't found and slots show as "Slot N". */
   named: boolean;
 };
@@ -161,6 +161,7 @@ function renderPill() {
     if (d.active_slot != null) parts.push(profileName(d.active_slot));
     if (d.dpi != null) parts.push(`${d.dpi} DPI`);
     if (d.polling) parts.push(d.polling);
+    if (d.battery != null) parts.push(`${d.battery}% battery`);
     text = parts.join(" · ");
   }
   pill.textContent = text;
@@ -297,7 +298,7 @@ async function refreshLive(key: string) {
   const d = devices.find((x) => x.key === key);
   if (!d?.connected) return;
   try {
-    const s = await invoke<{ active_slot: number; dpi: number; polling: string }>("get_device_state", { device: key });
+    const s = await invoke<{ active_slot: number; dpi: number; polling: string; battery: number | null }>("get_device_state", { device: key });
     Object.assign(d, s);
   } catch { /* keep what we have; the next reload corrects it */ }
 }

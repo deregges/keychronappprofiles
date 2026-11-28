@@ -119,17 +119,21 @@ fn link(d: &Device) -> String {
     if d.wired { "cable".into() } else { format!("receiver ({})", d.product) }
 }
 
+fn battery(s: &hid::SlotState) -> String {
+    s.battery.map(|b| format!("{b}%")).unwrap_or_else(|| "?".into())
+}
+
 fn devices() -> Result<()> {
     let found = discover()?;
-    println!("{:>2}  {:<10} {:<10} {:<7} {:>6}  {:<8} LINK", "#", "DEVICE", "KEY", "ACTIVE", "DPI", "POLL");
+    println!("{:>2}  {:<10} {:<10} {:<7} {:>6}  {:<9} {:>4}  LINK", "#", "DEVICE", "KEY", "ACTIVE", "DPI", "POLL", "BATT");
     for (i, d) in found.iter().enumerate() {
-        let (active, dpi, poll) = match hid::state(d) {
-            Ok(s) => (format!("slot {}", s.active_slot + 1), s.dpi.to_string(), hid::polling_label(&s)),
-            Err(_) => ("?".into(), "?".into(), "?".into()),
+        let (active, dpi, poll, batt) = match hid::state(d) {
+            Ok(s) => (format!("slot {}", s.active_slot + 1), s.dpi.to_string(), hid::polling_label(&s), battery(&s)),
+            Err(_) => ("?".into(), "?".into(), "?".into(), "?".into()),
         };
         println!(
-            "{:>2}  {:04X}:{:04X}  {:<10} {:<7} {:>6}  {:<8} {}",
-            i + 1, hid::VID, d.pid(), d.key(), active, dpi, poll, link(d)
+            "{:>2}  {:04X}:{:04X}  {:<10} {:<7} {:>6}  {:<9} {:>4}  {}",
+            i + 1, hid::VID, d.pid(), d.key(), active, dpi, poll, batt, link(d)
         );
     }
     Ok(())
@@ -138,7 +142,7 @@ fn devices() -> Result<()> {
 fn profiles(sel: Option<&str>) -> Result<()> {
     let d = pick(discover()?, sel)?;
     let state = hid::state(&d).context("couldn't read the active profile")?;
-    println!("{:04X}:{:04X} via {}", hid::VID, d.pid(), link(&d));
+    println!("{:04X}:{:04X} via {}, battery {}", hid::VID, d.pid(), link(&d), battery(&state));
     for slot in 0..hid::ASSUMED_SLOTS {
         if slot == state.active_slot {
             println!("* slot {}  active, {} DPI, {}", slot + 1, state.dpi, hid::polling_label(&state));
