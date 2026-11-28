@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Keychron App Profiles</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <div class="brand">
+        <h1>App profiles</h1>
+        <span id="mouse" class="pill">Looking for mouse…</span>
+      </div>
+      <label class="switch" title="Switch profiles automatically">
+        <input type="checkbox" id="enabled" />
+        <span class="track"></span>
+        <span class="label">Auto-switch</span>
+      </label>
+    </header>
+
+    <section class="subbar">
+      <div class="now">
+        <span class="muted">Foreground</span>
+        <strong id="fg">–</strong>
+        <span class="muted">→</span>
+        <strong id="applied">–</strong>
+        <span id="err" class="error" hidden></span>
+      </div>
+      <div id="filter-wrap" class="filter" hidden>
+        <input id="profile-filter" type="search" placeholder="Filter profiles or apps" autocomplete="off" aria-label="Filter profiles or apps" />
+        <span id="profile-count" class="muted small"></span>
+      </div>
+    </section>
+
+    <main>
+      <div id="profiles" class="profiles"></div>
+      <p id="profiles-empty" class="empty muted" hidden></p>
+      <p id="profiles-error" class="error block" hidden></p>
+    </main>
+
+    <footer class="settings">
+      <div class="group">
+        <label for="default-slot" class="muted">Other apps</label>
+        <select id="default-slot"></select>
+      </div>
+      <div class="group">
+        <span class="muted">Version</span> <strong id="version">–</strong>
+        <button id="check-update" class="ghost small">Check for updates</button>
+        <span id="update-status" class="muted"></span>
+        <button id="install-update" class="small" hidden>Install and restart</button>
+      </div>
+      <div class="group">
+        <label class="check"><input type="checkbox" id="auto-update" /> Check on startup</label>
+        <label class="check"><input type="checkbox" id="autostart" /> Run at startup</label>
+      </div>
+      <div class="group source">
+        <span class="muted">Profiles from</span> <span id="source">–</span>
+        <button id="reload" class="ghost small">Reload</button>
+      </div>
+    </footer>
+
+    <dialog id="picker">
+      <form method="dialog">
+        <h2>Attach app to <span id="picker-target"></span></h2>
+        <input id="picker-filter" type="search" placeholder="Filter running apps" autocomplete="off" />
+        <ul id="picker-list" class="picker-list"></ul>
+        <p class="muted small">Only apps with an open window are listed. Not running? Browse for its .exe.</p>
+        <div class="actions">
+          <button type="button" id="browse" class="ghost">Browse for .exe…</button>
+          <button value="cancel" class="ghost">Cancel</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

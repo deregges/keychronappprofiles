@@ -1,0 +1,10 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.key
+*.key.pub
+.env
+.claude/settings.local.json
+__pycache__/
+.venv/
