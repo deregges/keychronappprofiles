@@ -2192,7 +2192,7 @@ dependencies = [
 
 [[package]]
 name = "kap"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "keychron-hid",
@@ -2210,7 +2210,7 @@ dependencies = [
 
 [[package]]
 name = "keychron-app-profiles"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "keychron-hid",
@@ -2233,7 +2233,7 @@ dependencies = [
 
 [[package]]
 name = "keychron-hid"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "hidapi",
