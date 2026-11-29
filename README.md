@@ -64,8 +64,11 @@ top shows what the mouse reports: active profile, DPI, polling rate and battery.
 ### Tray
 
 Closing the window keeps the app running in the tray. Left-click the tray icon to open the
-window. Right-click it for **Open**, **Pause switching** and **Quit**. The icon carries a dot in
-the active profile's color, and its tooltip names the profile.
+window. Right-click it for **Open**, **Pause switching** and **Quit**.
+
+The icon shows a dot in the active profile's color and a battery gauge along its left edge
+(amber at 30% and below, red at 15% and below). The tooltip names the active profile and the
+battery level. The battery is read once a minute.
 
 ### Startup and updates
 

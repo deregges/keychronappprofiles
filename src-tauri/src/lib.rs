@@ -27,6 +27,8 @@ pub struct AppState {
     pub devices: Mutex<Vec<hid::Device>>,
     /// Where the Launcher data came from in the last search.
     pub sources: Mutex<Sources>,
+    /// Last battery reading per device key, for the tray.
+    pub battery: Mutex<BTreeMap<String, u8>>,
     /// Bumped whenever the config changes so the watcher re-applies.
     pub generation: AtomicU64,
 }
@@ -36,6 +38,12 @@ impl AppState {
     /// data only supplies names; switching doesn't depend on finding it.
     pub fn switchable(&self) -> Vec<hid::Device> {
         self.devices.lock().unwrap().clone()
+    }
+
+    /// Remembers a mouse's battery level from any state read. True when it changed.
+    pub fn record_battery(&self, device: &str, s: &hid::SlotState) -> bool {
+        let Some(pct) = s.battery else { return false };
+        self.battery.lock().unwrap().insert(device.to_string(), pct) != Some(pct)
     }
 
     /// How many profiles the mouse should treat as enabled, as the Launcher sends it with
@@ -215,11 +223,14 @@ async fn get_devices(app: AppHandle) -> CmdResult<Vec<DeviceView>> {
     let state = app.state::<AppState>();
     let launcher = state.launcher.lock().unwrap().clone();
     let keys: BTreeSet<String> = launcher.keys().cloned().chain(connected.iter().map(|d| d.key())).collect();
-    Ok(keys
+    let views: Vec<DeviceView> = keys
         .into_iter()
         .map(|key| {
             let dev = connected.iter().find(|d| d.key() == key);
             let live = dev.and_then(|d| hid::state(d).ok());
+            if let Some(s) = &live {
+                state.record_battery(&key, s);
+            }
             let named = launcher.get(&key).is_some_and(|p| !p.is_empty());
             DeviceView {
                 named,
@@ -236,7 +247,9 @@ async fn get_devices(app: AppHandle) -> CmdResult<Vec<DeviceView>> {
                 key,
             }
         })
-        .collect())
+        .collect();
+    tray::refresh(&app);
+    Ok(views)
 }
 
 #[derive(Serialize)]
@@ -249,9 +262,12 @@ struct LiveState {
 
 /// Re-reads one connected mouse (after a switch, its DPI and polling rate change too).
 #[tauri::command]
-async fn get_device_state(state: tauri::State<'_, AppState>, device: String) -> CmdResult<LiveState> {
+async fn get_device_state(app: AppHandle, state: tauri::State<'_, AppState>, device: String) -> CmdResult<LiveState> {
     let dev = state.switchable().into_iter().find(|d| d.key() == device).ok_or("That mouse isn't connected.")?;
     let s = hid::state(&dev).map_err(err)?;
+    if state.record_battery(&device, &s) {
+        tray::refresh(&app);
+    }
     Ok(LiveState { active_slot: s.active_slot, dpi: s.dpi, polling: hid::polling_label(&s), battery: s.battery })
 }
 
@@ -265,7 +281,8 @@ fn apply_slot(app: AppHandle, state: tauri::State<AppState>, device: String, slo
             find().ok_or("That mouse isn't connected.")?
         }
     };
-    hid::set_slot(&dev, slot, state.enabled_count(&device)).map_err(err)?;
+    let s = hid::set_slot(&dev, slot, state.enabled_count(&device)).map_err(err)?;
+    state.record_battery(&device, &s);
     let status = {
         let mut s = state.status.lock().unwrap();
         s.applied.insert(device, slot);
@@ -323,6 +340,7 @@ pub fn run() {
                 launcher: Mutex::new(BTreeMap::new()),
                 devices: Mutex::new(vec![]),
                 sources: Mutex::new(Sources::default()),
+                battery: Mutex::new(BTreeMap::new()),
                 generation: AtomicU64::new(0),
             });
             tray::build(app.handle())?;

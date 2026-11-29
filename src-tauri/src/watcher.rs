@@ -13,6 +13,23 @@ const HOTPLUG_CHECK: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_secs(3);
 /// Attempts per foreground change; a refused switch (e.g. hidden slot) won't succeed on its own.
 const MAX_RETRIES: u32 = 3;
+/// How often the battery level is read for the tray (one small read per mouse).
+const BATTERY_POLL: Duration = Duration::from_secs(60);
+
+/// Reads every connected mouse's battery; updates the tray and window when a level changed.
+fn poll_battery(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let mut changed = false;
+    for dev in state.switchable() {
+        if let Ok(s) = hid::state(&dev) {
+            changed |= state.record_battery(&dev.key(), &s);
+        }
+    }
+    if changed {
+        tray::refresh(app);
+        let _ = app.emit("battery", state.battery.lock().unwrap().clone());
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Status {
@@ -35,6 +52,7 @@ pub fn spawn(app: AppHandle) {
         let mut retries = 0u32;
         let mut paths = vec![];
         let mut next_hotplug = Instant::now();
+        let mut next_battery = Instant::now();
 
         loop {
             thread::sleep(POLL);
@@ -56,6 +74,13 @@ pub fn spawn(app: AppHandle) {
                     );
                     devices_changed = true;
                 }
+            }
+
+            // Battery for the tray, also while switching is paused. A newly connected mouse
+            // gets read right away.
+            if devices_changed || Instant::now() >= next_battery {
+                next_battery = Instant::now() + BATTERY_POLL;
+                poll_battery(&app);
             }
 
             let gen = state.generation.load(Ordering::Relaxed);
@@ -96,7 +121,8 @@ pub fn spawn(app: AppHandle) {
                 }
                 eprintln!("[watcher] {} -> {} slot {target}", fg.exe, dev.name());
                 match hid::set_slot(&dev, target, state.enabled_count(&key)) {
-                    Ok(_) => {
+                    Ok(s) => {
+                        state.record_battery(&key, &s);
                         last_sent.insert(key.clone(), target);
                         status.applied.insert(key, target);
                     }

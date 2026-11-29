@@ -401,6 +401,10 @@ async function init() {
       render();
     }
   });
+  await listen<Record<string, number>>("battery", (e) => {
+    for (const d of devices) if (d.key in e.payload) d.battery = e.payload[d.key];
+    renderPill();
+  });
   await listen<Config>("config-changed", (e) => { config = e.payload; config.devices ??= {}; config.browser_dirs ??= []; render(); });
 
   $<HTMLInputElement>("enabled").onchange = (e) => { config.enabled = (e.target as HTMLInputElement).checked; save(); };
